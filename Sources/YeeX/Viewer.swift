@@ -65,6 +65,8 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         window.setFrameUsingName("YeeX Viewer")
         window.styleMask.remove(.fullSizeContentView)
         buildInterface(window)
+        NotificationCenter.default.addObserver(self, selector: #selector(destinationsDidChange(_:)),
+                                               name: Self.destinationsChanged, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("Viewer is created in code") }
@@ -294,7 +296,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     @objc func toggleCopy() { toggle(copy) }
     @objc func toggleMove() { toggle(move) }
 
-    func destinationsDidChange() {
+    @objc private func destinationsDidChange(_ notification: Notification) {
         if !copy.isHidden { refreshDestinations(copy, mode: .copy) }
         if !move.isHidden { refreshDestinations(move, mode: .move) }
     }
@@ -751,6 +753,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         saveFrame()
         isClosed = true
+        NotificationCenter.default.removeObserver(self, name: Self.destinationsChanged, object: nil)
         cancel(&opening)
         cancel(&loadTask)
         cancel(&statusReset)

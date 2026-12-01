@@ -128,6 +128,8 @@ final class ActionButton: NSButton {
 
 @MainActor
 extension Viewer {
+    static let destinationsChanged = Notification.Name("YeeXDestinationsChanged")
+
     private func key(for mode: TransferMode) -> String { "\(mode.rawValue)Destinations" }
 
     private func destinations(_ mode: TransferMode) -> [String: String] {
@@ -138,7 +140,7 @@ extension Viewer {
         var list = destinations(mode)
         list[String(slot)] = path
         UserDefaults.standard.set(list, forKey: key(for: mode))
-        destinationsDidChange()
+        NotificationCenter.default.post(name: Self.destinationsChanged, object: nil)
     }
 
     func refreshDestinations(_ panel: DetailPanel, mode: TransferMode) {
@@ -153,7 +155,7 @@ extension Viewer {
             label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             row.addArrangedSubview(label)
             let run = ActionButton(title: name) { [weak self] in
-                self?.performTransfer(slot, mode: mode, configureOnly: true)
+                self?.performTransfer(slot, mode: mode, path: path, configureOnly: true)
             }
             run.toolTip = path
             run.lineBreakMode = .byTruncatingTail
@@ -187,9 +189,11 @@ extension Viewer {
         let keySlots: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
         guard let slot = keySlots[event.keyCode] else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if modifiers == .command { performTransfer(slot, mode: .copy) }
-        else if modifiers == .shift { performTransfer(slot, mode: .move) }
+        let mode: TransferMode
+        if modifiers == .command { mode = .copy }
+        else if modifiers == .shift { mode = .move }
         else { return false }
+        performTransfer(slot, mode: mode, path: destinations(mode)[String(slot)])
         return true
     }
 
@@ -208,10 +212,10 @@ extension Viewer {
         }
     }
 
-    private func performTransfer(_ slot: Int, mode: TransferMode, configureOnly: Bool = false) {
+    private func performTransfer(_ slot: Int, mode: TransferMode, path: String?, configureOnly: Bool = false) {
         guard !transferInProgress else { return }
         let record = displayedRecord
-        if let path = destinations(mode)[String(slot)] {
+        if let path {
             if let record { transfer(record, directory: URL(fileURLWithPath: path, isDirectory: true), mode: mode) }
         } else {
             chooseDestination(slot, mode: mode) { [weak self] directory in
