@@ -133,13 +133,13 @@ extension Viewer {
     private func key(for mode: TransferMode) -> String { "\(mode.rawValue)Destinations" }
 
     private func destinations(_ mode: TransferMode) -> [String: String] {
-        UserDefaults.standard.dictionary(forKey: key(for: mode)) as? [String: String] ?? [:]
+        destinationDefaults.dictionary(forKey: key(for: mode)) as? [String: String] ?? [:]
     }
 
-    private func setDestination(_ path: String?, slot: Int, mode: TransferMode) {
+    func setDestination(_ path: String?, slot: Int, mode: TransferMode) {
         var list = destinations(mode)
         list[String(slot)] = path
-        UserDefaults.standard.set(list, forKey: key(for: mode))
+        destinationDefaults.set(list, forKey: key(for: mode))
         NotificationCenter.default.post(name: Self.destinationsChanged, object: nil)
     }
 
@@ -259,7 +259,8 @@ extension Viewer {
             } catch let error as TransferError {
                 switch error {
                 case .recoveryRequired(let retained, _), .partialMove(_, let retained, _),
-                     .replacementRecoveryRequired(let retained, _):
+                     .replacementRecoveryRequired(let retained, _),
+                     .trashEntryChanged(retainedReplacement: .some(let retained)):
                     Self.showTransferRecovery(error, retained: retained)
                 default:
                     message(error.localizedDescription)

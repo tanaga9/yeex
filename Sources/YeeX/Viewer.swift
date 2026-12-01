@@ -19,6 +19,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     private let info = DetailPanel(title: "Info")
     private let copy = DetailPanel(title: "Copy Destinations")
     private let move = DetailPanel(title: "Move Destinations")
+    let destinationDefaults: UserDefaults
 
     private var catalog = Catalog()
     private var folder: URL?
@@ -50,7 +51,8 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     var transferInProgress = false
     var displayedRecord: ImageRecord? { current }
 
-    init() {
+    init(destinationDefaults: UserDefaults = .standard) {
+        self.destinationDefaults = destinationDefaults
         let window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
@@ -504,13 +506,13 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                 let updated = [intended, current?.id].compactMap { $0.flatMap { catalog[$0] } }.first
                 cancel(&loadTask)
                 if let updated {
-                    request(updated, order: nil, forward: true)
+                    request(updated, order: nil, forward: true, preserveView: true)
                 } else {
                     intended = nil
                 }
             } else if loadTask == nil, let current, let updated = catalog[current.id],
                       updated != current || (!scanAgain && current.id == refreshAfterScan) {
-                request(updated, order: nil, forward: true, refresh: true)
+                request(updated, order: nil, forward: true, refresh: true, preserveView: true)
             }
         }
         scanned.removeAll(keepingCapacity: true)
@@ -587,7 +589,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     }
 
     private func request(_ record: ImageRecord, order: BrowseOrder?, forward: Bool, refresh: Bool = false,
-                         fallback: String? = nil) {
+                         preserveView: Bool = false, fallback: String? = nil) {
         cancel(&loadTask)
         cancel(&imageWork.prefetch)
         intended = record.id
@@ -607,7 +609,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                 if let image, latest != nil {
                     loadTask = nil
                     display(next, image, continueForward: order.map { ($0, forward) },
-                            preserveView: refresh && current?.id == next.id)
+                            preserveView: preserveView && current?.id == next.id)
                     return
                 }
                 let currentID = current?.id

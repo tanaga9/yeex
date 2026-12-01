@@ -1,0 +1,170 @@
+import AppKit
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import YeeX
+
+@MainActor
+@Suite(.serialized, .enabled(if: CGSessionCopyCurrentDictionary() != nil, "Requires a macOS desktop session"))
+struct ViewerTests {
+    @Test func copyButtonUsesTheDestinationChangedInAnotherWindow() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: temporary) }
+        let folders = ["Source", "Old destination", "New destination"].map {
+            temporary.appendingPathComponent($0, isDirectory: true)
+        }
+        for folder in folders { try files.createDirectory(at: folder, withIntermediateDirectories: false) }
+        let source = folders[0].appendingPathComponent("image.png")
+        try writePNG(redImage(), to: source)
+
+        let suite = "YeeXAppTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = Viewer(destinationDefaults: defaults)
+        let second = Viewer(destinationDefaults: defaults)
+        defer {
+            first.close()
+            second.close()
+        }
+
+        first.setDestination(folders[1].path, slot: 1, mode: .copy)
+        second.toggleCopy()
+        let content = try #require(second.window?.contentView)
+        let initial = try #require(copyButton(in: content, to: folders[1]))
+        #expect(initial.title == folders[1].lastPathComponent)
+
+        first.setDestination(folders[2].path, slot: 1, mode: .copy)
+        let updated = try #require(copyButton(in: content, to: folders[2]))
+        #expect(updated.title == folders[2].lastPathComponent)
+        #expect(copyButton(in: content, to: folders[1]) == nil)
+
+        second.open(source)
+        try await waitUntil { second.displayedRecord?.url.path == source.path }
+        updated.performClick(nil)
+        try await waitUntil { !second.transferInProgress }
+        let output = folders[2].appendingPathComponent(source.lastPathComponent)
+        #expect(try Data(contentsOf: output) == Data(contentsOf: source))
+        #expect(!files.fileExists(atPath: folders[1].appendingPathComponent(source.lastPathComponent).path))
+    }
+
+    @Test func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("image.png")
+        try writePNG(redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), to: source)
+
+        let viewer = Viewer()
+        defer { viewer.close() }
+        let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
+        viewer.open(source)
+        try await waitUntil { viewer.displayedRecord?.url.path == source.path && canvas.image != nil }
+        let original = try #require(canvas.image)
+        viewer.window?.contentView?.layoutSubtreeIfNeeded()
+
+        let fitted = try snapshot(of: canvas)
+        canvas.scale(by: 2)
+        let centered = try snapshot(of: canvas)
+        try #require(centered != fitted)
+        canvas.fit()
+        canvas.scale(by: 2, around: CGPoint(x: canvas.bounds.width * 0.65, y: canvas.bounds.height * 0.65))
+        let beforeReload = try snapshot(of: canvas)
+        try #require(beforeReload != centered)
+
+        viewer.reload()
+        // Hold the original so a fresh decode can be distinguished by identity.
+        try await waitUntil { canvas.image.map { $0 !== original } == true }
+        #expect(viewer.displayedRecord?.url.path == source.path)
+        #expect(try snapshot(of: canvas) == beforeReload)
+    }
+
+    @Test func actualSizeDrawsSmallImageAtOneBackingPixelPerImagePixel() throws {
+        _ = NSApplication.shared
+        // An odd backing width puts the centered image between pixels before alignment.
+        let rect = NSRect(x: 0, y: 0, width: 640.5, height: 640.5)
+        let window = RetinaTestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        let canvas = Canvas()
+        window.contentView = canvas
+        canvas.frame = rect
+        canvas.show(try redImage(), reset: true)
+        canvas.actualSize()
+
+        let bitmap = try render(canvas, scale: 2)
+        let pixels = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        var redPixelCount = 0
+        for y in 0..<bitmap.height {
+            for x in 0..<bitmap.width {
+                let index = y * bitmap.bytesPerRow + x * 4
+                if pixels[index] > 240 && pixels[index + 1] < 10 && pixels[index + 2] < 10 {
+                    redPixelCount += 1
+                }
+            }
+        }
+        #expect(redPixelCount == 16 * 16)
+    }
+
+    private func copyButton(in view: NSView, to folder: URL) -> ActionButton? {
+        if let button = view as? ActionButton, button.toolTip == folder.path { return button }
+        for child in view.subviews {
+            if let button = copyButton(in: child, to: folder) { return button }
+        }
+        return nil
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition())
+    }
+
+    private func writePNG(_ image: CGImage, to url: URL) throws {
+        let writer = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, image, nil)
+        try #require(CGImageDestinationFinalize(writer))
+    }
+
+    private func redImage(in rect: CGRect = CGRect(x: 0, y: 0, width: 16, height: 16)) throws -> CGImage {
+        let bitmap = try bitmapContext(width: 16, height: 16)
+        bitmap.clear(CGRect(x: 0, y: 0, width: 16, height: 16))
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(rect)
+        return try #require(bitmap.makeImage())
+    }
+
+    private func snapshot(of canvas: Canvas) throws -> Data {
+        let bitmap = try render(canvas, scale: 1)
+        return Data(bytes: try #require(bitmap.data), count: bitmap.height * bitmap.bytesPerRow)
+    }
+
+    private func render(_ canvas: Canvas, scale: CGFloat) throws -> CGContext {
+        let width = Int((canvas.bounds.width * scale).rounded(.up))
+        let height = Int((canvas.bounds.height * scale).rounded(.up))
+        try #require(width > 0 && height > 0)
+        let bitmap = try bitmapContext(width: width, height: height)
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.scaleBy(x: scale, y: scale)
+        let previous = NSGraphicsContext.current
+        defer { NSGraphicsContext.current = previous }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        canvas.draw(canvas.bounds)
+        return bitmap
+    }
+
+    private func bitmapContext(width: Int, height: Int) throws -> CGContext {
+        try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    }
+}
+
+private final class RetinaTestWindow: NSWindow {
+    override var backingScaleFactor: CGFloat { 2 }
+}

@@ -9,6 +9,7 @@ let package = Package(
         .systemLibrary(name: "CZlib"),
         .target(name: "YeeXCore", dependencies: ["CZlib"]),
         .executableTarget(name: "YeeX", dependencies: ["YeeXCore"]),
-        .testTarget(name: "YeeXCoreTests", dependencies: ["YeeXCore"], resources: [.copy("Fixtures")])
+        .testTarget(name: "YeeXCoreTests", dependencies: ["YeeXCore"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "YeeXAppTests", dependencies: ["YeeX", "YeeXCore"])
     ]
 )
