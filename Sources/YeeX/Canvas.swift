@@ -57,16 +57,23 @@ final class Canvas: NSView {
         needsDisplay = true
     }
 
+    private var actualSizeZoom: CGFloat {
+        1 / (fittedScale * (window?.backingScaleFactor ?? 1))
+    }
+
     func actualSize() {
         guard image != nil else { return }
-        scale(by: 1 / (fittedScale * zoom * (window?.backingScaleFactor ?? 1)))
+        scale(by: actualSizeZoom / zoom)
     }
 
     func scale(by factor: CGFloat, around anchor: CGPoint? = nil) {
         guard image != nil else { return }
         let before = imageRect
         let anchor = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        zoom = min(128, max(0.05, zoom * factor))
+        let actual = actualSizeZoom
+        let minimumZoom = min(0.05, actual)
+        let maximumZoom = max(128, actual)
+        zoom = min(maximumZoom, max(minimumZoom, zoom * factor))
         let after = displayedSize
         pan.x = anchor.x - bounds.midX - ((anchor.x - before.midX) / before.width) * after.width
         pan.y = anchor.y - bounds.midY - ((anchor.y - before.midY) / before.height) * after.height
@@ -92,8 +99,16 @@ final class Canvas: NSView {
         NSColor(white: 0.105, alpha: 1).setFill()
         dirtyRect.fill()
         if let image, let context = NSGraphicsContext.current?.cgContext {
+            var rect = imageRect
+            let actual = actualSizeZoom
+            if abs(zoom - actual) <= actual.ulp * 2 {
+                // Centering or panning can put a 1:1 image between backing pixels.
+                let origin = context.convertToDeviceSpace(rect).origin
+                let aligned = CGPoint(x: origin.x.rounded(), y: origin.y.rounded())
+                rect = context.convertToUserSpace(CGRect(origin: aligned, size: naturalSize))
+            }
             context.interpolationQuality = .high
-            context.draw(image, in: imageRect)
+            context.draw(image, in: rect)
         } else {
             let hint = controller?.emptyMessage ?? "Open an image or folder"
             let attributes: [NSAttributedString.Key: Any] = [
