@@ -29,6 +29,7 @@ public struct ExistingDestination: Equatable, Sendable {
 
     public var isDirectory: Bool { kind == S_IFDIR }
     fileprivate var isRegularFile: Bool { kind == S_IFREG }
+    fileprivate var isSymbolicLink: Bool { kind == S_IFLNK }
 
     fileprivate init(_ info: stat) {
         device = info.st_dev
@@ -43,15 +44,21 @@ public struct ExistingDestination: Equatable, Sendable {
 
     // A rename can change ctime even when the entry and its contents are unchanged.
     fileprivate func matchesRenamedEntry(_ other: Self?) -> Bool {
-        guard let other else { return false }
-        return device == other.device && inode == other.inode && size == other.size && kind == other.kind &&
+        guard let other, identifiesSameEntry(other) else { return false }
+        return size == other.size &&
             modifiedSeconds == other.modifiedSeconds && modifiedNanoseconds == other.modifiedNanoseconds
+    }
+
+    fileprivate func identifiesSameEntry(_ other: Self?) -> Bool {
+        guard let other else { return false }
+        return device == other.device && inode == other.inode && kind == other.kind
     }
 }
 
 public enum TransferError: LocalizedError {
     case sameFile, sourceChanged, destinationExists, destinationChanged, directoryCollision
-    case trashLocationUnavailable
+    case trashLocationUnavailable, relativeLinkWouldChange
+    case trashEntryChanged(retainedReplacement: URL?)
     case recoveryRequired(original: URL, error: any Error)
     case partialMove(destination: URL, original: URL, error: any Error)
     case replacementRecoveryRequired(retained: URL, error: any Error)
@@ -64,6 +71,13 @@ public enum TransferError: LocalizedError {
         case .destinationChanged: "The destination changed during the transfer. No file was overwritten."
         case .directoryCollision: "Replacing a folder or package is disabled. Choose Keep Both."
         case .trashLocationUnavailable: "macOS did not report where it put the source file. Check the Trash."
+        case .trashEntryChanged(let retained):
+            if let retained {
+                "The original could no longer be located at its Trash path. A replacement was retained at \(retained.path)."
+            } else {
+                "The original could no longer be located at its Trash path. Check the Trash for the original."
+            }
+        case .relativeLinkWouldChange: "This relative symbolic link would no longer point to the displayed image at the destination. Use Copy to save the image there."
         case .recoveryRequired(let original, let error):
             "Move failed. The original is still at \(original.path): \(error.localizedDescription)"
         case .partialMove(let target, let original, let error):
@@ -136,16 +150,36 @@ public enum ImageTransfer {
         return version.isRegularFile ? version : nil
     }
 
-    private static func digest(at url: URL, version: ExistingDestination) throws -> SHA256.Digest {
+    private struct FileDigest: Equatable {
+        let contents: SHA256.Digest
+        let attributes: [Data: SHA256.Digest]
+    }
+
+    private static func openFile(at url: URL, version: ExistingDestination) throws -> FileHandle {
         // Nonblocking open also handles a path that has just been replaced by a FIFO.
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { throw posix(errno) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, ExistingDestination(info) == version else { throw TransferError.sourceChanged }
+        guard try fileVersion(descriptor) == version else { throw TransferError.sourceChanged }
+        return handle
+    }
 
+    private static func fileVersion(_ descriptor: Int32) throws -> ExistingDestination {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw posix(errno) }
+        return ExistingDestination(info)
+    }
+
+    private static func digest(at url: URL, version: ExistingDestination) throws -> FileDigest {
+        let handle = try openFile(at: url, version: version)
+        defer { try? handle.close() }
+        return try digest(handle, size: version.size)
+    }
+
+    private static func digest(_ handle: FileHandle, size: off_t, excluding ignored: Data? = nil) throws -> FileDigest {
+        try handle.seek(toOffset: 0)
         var hash = SHA256()
-        var remaining = version.size
+        var remaining = size
         while remaining > 0 {
             guard let chunk = try handle.read(upToCount: Int(min(remaining, 1 << 20))), !chunk.isEmpty else {
                 throw TransferError.sourceChanged
@@ -153,11 +187,75 @@ public enum ImageTransfer {
             hash.update(data: chunk)
             remaining -= off_t(chunk.count)
         }
+        let attributes = try attributeDigests(handle.fileDescriptor, excluding: ignored)
+        return FileDigest(contents: hash.finalize(), attributes: attributes)
+    }
+
+    private static func attributeDigests(_ descriptor: Int32, excluding ignored: Data?) throws -> [Data: SHA256.Digest] {
+        let count = flistxattr(descriptor, nil, 0, 0)
+        guard count >= 0 else { throw posix(errno) }
+        var names = [CChar](repeating: 0, count: count)
+        if count > 0 {
+            guard flistxattr(descriptor, &names, count, 0) == count else { throw TransferError.sourceChanged }
+        }
+        var attributes: [Data: SHA256.Digest] = [:]
+        for name in names.split(separator: 0) {
+            let key = name.withUnsafeBytes { Data($0) }
+            if key == ignored { continue }
+            attributes[key] = try (Array(name) + [0]).withUnsafeBufferPointer { buffer in
+                try attributeDigest(descriptor, name: buffer.baseAddress!)
+            }
+        }
+        return attributes
+    }
+
+    private static func attributeDigest(_ descriptor: Int32, name: UnsafePointer<CChar>) throws -> SHA256.Digest {
+        let size = fgetxattr(descriptor, name, nil, 0, 0, 0)
+        guard size >= 0 else { throw posix(errno) }
+        // Darwin supports partial reads only for the resource fork. Fall back to the
+        // collision dialog if another attribute cannot be compared within this budget.
+        let chunkSize = 1 << 20
+        guard size <= chunkSize || (strcmp(name, XATTR_RESOURCEFORK_NAME) == 0 && size <= UInt32.max) else {
+            throw posix(EFBIG)
+        }
+        var hash = SHA256()
+        var buffer = Data(count: min(size, chunkSize))
+        var offset = 0
+        while offset < size {
+            let count = min(size - offset, chunkSize)
+            let read = buffer.withUnsafeMutableBytes {
+                fgetxattr(descriptor, name, $0.baseAddress, count, UInt32(offset), 0)
+            }
+            guard read == count else { throw TransferError.sourceChanged }
+            hash.update(data: buffer.prefix(read))
+            offset += read
+        }
         return hash.finalize()
     }
 
+    private static func verifyTrashedFile(_ handle: FileHandle, at url: URL,
+                                          sourceVersion: ExistingDestination, expected: FileDigest) throws {
+        // Trash can finish updating per-app access grants after trashItem returns.
+        let accessGrants = Data("com.apple.macl".utf8)
+        let expectedDigest = FileDigest(contents: expected.contents,
+                                        attributes: expected.attributes.filter { $0.key != accessGrants })
+        let descriptor = handle.fileDescriptor
+        for _ in 0..<2 {
+            let before = try fileVersion(descriptor)
+            guard sourceVersion.matchesRenamedEntry(before) else { throw TransferError.sourceChanged }
+            let actual = try digest(handle, size: before.size, excluding: accessGrants)
+            // Retry once if the file changed during the read. Require a stable comparison.
+            if try fileVersion(descriptor) != before { continue }
+            guard actual == expectedDigest, before.matchesRenamedEntry(existingDestination(at: url)) else {
+                throw TransferError.sourceChanged
+            }
+            return
+        }
+        throw TransferError.sourceChanged
+    }
+
     private static func trashDuplicate(_ source: URL, target: URL, sourceVersion: ExistingDestination,
-                                       targetVersion: ExistingDestination, expectedHash: SHA256.Digest,
+                                       targetVersion: ExistingDestination, expectedHash: FileDigest,
                                        trash: (URL) throws -> URL) throws {
         let holding = try temporaryDirectory(in: source.deletingLastPathComponent(), prefix: "YeeX Move Recovery ")
         defer { _ = rmdir(holding.path) }
@@ -167,9 +265,13 @@ public enum ImageTransfer {
         guard renamex_np(source.path, held.path, UInt32(RENAME_EXCL)) == 0 else { throw posix(errno) }
 
         let trashed: URL
+        let handle: FileHandle
         do {
-            guard let heldVersion = existingDestination(at: held), sourceVersion.matchesRenamedEntry(heldVersion),
-                  try digest(at: held, version: heldVersion) == expectedHash,
+            guard let heldVersion = existingDestination(at: held), sourceVersion.matchesRenamedEntry(heldVersion) else {
+                throw TransferError.sourceChanged
+            }
+            handle = try openFile(at: held, version: heldVersion)
+            guard try digest(handle, size: heldVersion.size) == expectedHash,
                   existingDestination(at: held) == heldVersion else { throw TransferError.sourceChanged }
             guard existingDestination(at: target) == targetVersion else { throw TransferError.destinationChanged }
             trashed = try trash(held)
@@ -177,12 +279,37 @@ public enum ImageTransfer {
             if !exists(held) { throw error }
             try restoreSource(held, to: source, after: error)
         }
+        defer { try? handle.close() }
         do {
-            guard sourceVersion.matchesRenamedEntry(existingDestination(at: trashed)) else { throw TransferError.sourceChanged }
+            try verifyTrashedFile(handle, at: trashed, sourceVersion: sourceVersion, expected: expectedHash)
             guard existingDestination(at: target) == targetVersion else { throw TransferError.destinationChanged }
         } catch {
-            try restoreSource(trashed, to: source, after: error)
+            try restoreTrashedSource(handle, from: trashed, through: held, to: source, after: error)
         }
+    }
+
+    private static func restoreTrashedSource(_ handle: FileHandle, from trashed: URL, through held: URL,
+                                            to source: URL, after error: any Error) throws -> Never {
+        let original = try fileVersion(handle.fileDescriptor)
+        guard original.identifiesSameEntry(existingDestination(at: trashed)) else {
+            throw TransferError.trashEntryChanged(retainedReplacement: nil)
+        }
+        // Check the entry again in the private holding directory before restoring it.
+        guard renamex_np(trashed.path, held.path, UInt32(RENAME_EXCL)) == 0 else {
+            guard original.identifiesSameEntry(existingDestination(at: trashed)) else {
+                throw TransferError.trashEntryChanged(retainedReplacement: nil)
+            }
+            throw TransferError.recoveryRequired(original: trashed, error: error)
+        }
+        guard original.identifiesSameEntry(existingDestination(at: held)) else {
+            let returned = renamex_np(held.path, trashed.path, UInt32(RENAME_EXCL)) == 0
+            throw TransferError.trashEntryChanged(retainedReplacement: returned ? nil : held)
+        }
+        guard renamex_np(held.path, source.path, UInt32(RENAME_EXCL)) == 0 else {
+            let returned = renamex_np(held.path, trashed.path, UInt32(RENAME_EXCL)) == 0
+            throw TransferError.recoveryRequired(original: returned ? trashed : held, error: error)
+        }
+        throw error
     }
 
     private static func matchesDisplayedRecord(_ selected: ImageRecord) -> Bool {
@@ -235,7 +362,7 @@ public enum ImageTransfer {
             }
         }
 
-        if selected != nil, let selectedEntry {
+        if let selectedEntry, selected != nil || selectedEntry.isSymbolicLink {
             return try moveHeldSource(source, target: target, collision: collision,
                                       expected: selectedEntry, tryRename: true,
                                       trashDirectory: userTrash, copy: FileManager.default.copyItem)
@@ -259,6 +386,24 @@ public enum ImageTransfer {
                                        expected: ExistingDestination?, tryRename: Bool,
                                        trashDirectory: () throws -> URL,
                                        copy: (URL, URL) throws -> Void) throws -> URL {
+        var relocatedReferent: URL?
+        var referent = stat()
+        if (expected ?? existingDestination(at: source))?.isSymbolicLink == true {
+            let path = try FileManager.default.destinationOfSymbolicLink(atPath: source.path)
+            if !path.hasPrefix("/") {
+                guard stat(source.path, &referent) == 0 else { throw TransferError.sourceChanged }
+                relocatedReferent = target.deletingLastPathComponent().appendingPathComponent(path)
+            }
+        }
+        func validateRelocatedLink(at path: URL?) throws {
+            guard let path else { return }
+            var info = stat()
+            guard stat(path.path, &info) == 0,
+                  info.st_dev == referent.st_dev, info.st_ino == referent.st_ino else {
+                throw TransferError.relativeLinkWouldChange
+            }
+        }
+        try validateRelocatedLink(at: relocatedReferent)
         let holding = try temporaryDirectory(in: source.deletingLastPathComponent(), prefix: "YeeX Move Recovery ")
         // Remove the holding directory only when it is empty. A failed restore must keep the original.
         defer { _ = rmdir(holding.path) }
@@ -270,6 +415,8 @@ public enum ImageTransfer {
         let beforeCopy: [Data: ExistingDestination]
         do {
             if let expected, !expected.matchesRenamedEntry(existingDestination(at: original)) { throw TransferError.sourceChanged }
+            // A chain at the destination may reach the image through the original link.
+            try validateRelocatedLink(at: relocatedReferent)
             if tryRename {
                 do {
                     return try publish(original, target: target, collision: collision)
@@ -281,6 +428,7 @@ public enum ImageTransfer {
             output = try publishCopy(original, target: target, collision: collision) { input, payload in
                 try copy(input, payload)
                 guard try sourceSnapshot(at: input) == beforeCopy else { throw TransferError.sourceChanged }
+                try validateRelocatedLink(at: relocatedReferent)
             }
         } catch {
             if let transferError = error as? TransferError,
@@ -294,8 +442,20 @@ public enum ImageTransfer {
             guard try sourceSnapshot(at: original) == beforeCopy else { throw TransferError.sourceChanged }
             let trash = try trashDirectory()
             let trashed = trash.appendingPathComponent(source.lastPathComponent)
+            if relocatedReferent != nil {
+                // Keep Both may have published under a different name.
+                guard existingDestination(at: output)?.isSymbolicLink == true else {
+                    throw TransferError.relativeLinkWouldChange
+                }
+                try validateRelocatedLink(at: output)
+            }
             // This is a rename only. If Trash is on another volume, leave the original in recovery.
             _ = try publish(original, target: trashed, collision: .keepBoth)
+        } catch TransferError.relativeLinkWouldChange {
+            // Restoring the original parent also makes its relative link usable again.
+            let restored = renamex_np(original.path, source.path, UInt32(RENAME_EXCL)) == 0
+            throw TransferError.partialMove(destination: output, original: restored ? source : original,
+                                            error: TransferError.relativeLinkWouldChange)
         } catch {
             throw TransferError.partialMove(destination: output, original: original, error: error)
         }

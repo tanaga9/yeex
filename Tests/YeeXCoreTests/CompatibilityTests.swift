@@ -184,6 +184,142 @@ func identicalTransfersKeepTheDestination(mode: TransferMode) throws {
     }
 }
 
+@Test(arguments: [TransferMode.copy, .move], ["com.apple.ResourceFork", "org.yeex.test"])
+func collisionComparesExtendedAttributes(mode: TransferMode, attribute: String) throws {
+    try withTempDirectory { directory in
+        let output = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("image.png")
+        let target = output.appendingPathComponent("image.png")
+        let trashed = directory.appendingPathComponent("mock-trash.png")
+        try Data([1]).write(to: source)
+        try Data([1]).write(to: target)
+        var value = Data(repeating: 17, count: attribute == XATTR_RESOURCEFORK_NAME ? (1 << 20) + 1 : 16)
+        func setAttribute(_ url: URL, _ data: Data) throws {
+            let status = data.withUnsafeBytes { setxattr(url.path, attribute, $0.baseAddress, $0.count, 0, 0) }
+            try #require(status == 0)
+        }
+        try setAttribute(source, value)
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        func resolve() throws -> TransferCollision {
+            try ImageTransfer.resolveCollision(record: record, directory: output, mode: mode) { held in
+                try FileManager.default.moveItem(at: held, to: trashed)
+                return trashed
+            }
+        }
+        let withoutAttribute = try #require(ImageTransfer.existingDestination(at: target))
+        #expect(try resolve() == .existing(withoutAttribute))
+        value[value.count - 1] = 18
+        try setAttribute(target, value)
+        let differentAttribute = try #require(ImageTransfer.existingDestination(at: target))
+        #expect(try resolve() == .existing(differentAttribute))
+        #expect(ImageTransfer.exists(source))
+        value[value.count - 1] = 17
+        try setAttribute(target, value)
+        #expect(try resolve() == .identical(sourceTrashed: mode == .move))
+    }
+}
+
+@Test(arguments: ["org.yeex.test", "com.apple.ResourceFork"])
+func duplicateMoveRestoresMetadataEditedDuringTrash(attribute: String) throws {
+    try withTempDirectory { directory in
+        let destination = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("image.png")
+        let target = destination.appendingPathComponent("image.png")
+        let trashed = directory.appendingPathComponent("trashed.png")
+        try Data([1]).write(to: source)
+        try Data([1]).write(to: target)
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        let writer = try FileHandle(forWritingTo: source)
+        defer { try? writer.close() }
+        let update = Data("late edit".utf8)
+
+        do {
+            _ = try ImageTransfer.resolveCollision(record: record, directory: destination, mode: .move) { held in
+                try FileManager.default.moveItem(at: held, to: trashed)
+                let status = update.withUnsafeBytes {
+                    fsetxattr(writer.fileDescriptor, attribute, $0.baseAddress, $0.count, 0, 0)
+                }
+                try #require(status == 0)
+                return trashed
+            }
+            Issue.record("Trashing a source with new metadata should not complete the move")
+        } catch TransferError.sourceChanged {
+            var restored = Data(count: update.count)
+            let size = restored.withUnsafeMutableBytes { getxattr(source.path, attribute, $0.baseAddress, $0.count, 0, 0) }
+            #expect(size == update.count)
+            #expect(restored == update)
+            #expect(!ImageTransfer.exists(trashed))
+            #expect(try Data(contentsOf: target) == Data([1]))
+        }
+    }
+}
+
+@Test func duplicateMoveRestoresContentsEditedDuringTrashWithPreservedSizeAndModificationTime() throws {
+    try withTempDirectory { directory in
+        let destination = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("image.png")
+        let target = destination.appendingPathComponent("image.png")
+        let trashed = directory.appendingPathComponent("trashed.png")
+        let before = Data("before".utf8)
+        let edited = Data("edited".utf8)
+        try before.write(to: source)
+        try before.write(to: target)
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        let writer = try FileHandle(forWritingTo: source)
+        defer { try? writer.close() }
+
+        do {
+            _ = try ImageTransfer.resolveCollision(record: record, directory: destination, mode: .move) { held in
+                var info = stat()
+                try #require(fstat(writer.fileDescriptor, &info) == 0)
+                try writer.write(contentsOf: edited)
+                try #require(futimens(writer.fileDescriptor, [info.st_atimespec, info.st_mtimespec]) == 0)
+                try FileManager.default.moveItem(at: held, to: trashed)
+                return trashed
+            }
+            Issue.record("The edited original should have been restored")
+        } catch TransferError.sourceChanged {
+            #expect(try Data(contentsOf: source) == edited)
+            #expect(try Data(contentsOf: target) == before)
+            #expect(!ImageTransfer.exists(trashed))
+        }
+    }
+}
+
+@Test func duplicateMoveDoesNotRestoreAReplacementAtTheTrashPath() throws {
+    try withTempDirectory { directory in
+        let destination = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("image.png")
+        let target = destination.appendingPathComponent("image.png")
+        let trashed = directory.appendingPathComponent("trashed.png")
+        let renamed = directory.appendingPathComponent("renamed.png")
+        let original = Data("original".utf8)
+        let replacement = Data("unrelated".utf8)
+        try original.write(to: source)
+        try original.write(to: target)
+        let record = try FolderScanner.record(at: source, seed: UUID())
+
+        do {
+            _ = try ImageTransfer.resolveCollision(record: record, directory: destination, mode: .move) { held in
+                try FileManager.default.moveItem(at: held, to: trashed)
+                try FileManager.default.moveItem(at: trashed, to: renamed)
+                try replacement.write(to: trashed)
+                return trashed
+            }
+            Issue.record("The original is no longer at the reported Trash path")
+        } catch TransferError.trashEntryChanged(retainedReplacement: nil) {
+            #expect(!ImageTransfer.exists(source))
+            #expect(try Data(contentsOf: trashed) == replacement)
+            #expect(try Data(contentsOf: renamed) == original)
+            #expect(try Data(contentsOf: target) == original)
+        }
+    }
+}
+
 @Test func duplicateMoveLeavesAReplacementAtTheSourcePathAlone() throws {
     try withTempDirectory { directory in
         let output = directory.appendingPathComponent("destination")
@@ -435,6 +571,85 @@ func transferRejectsAFileReplacedSinceItWasDisplayed(mode: TransferMode) throws 
             try ImageTransfer.run(source: link, directory: output, mode: .copy, collision: .keepBoth)
         }
         #expect(try Data(contentsOf: result) == contents)
+    }
+}
+
+@Test(arguments: ["missing", "different", "viaSource", "same"])
+func movePreservesRelativeLinkReferent(destinationReferent: String) throws {
+    try withTempDirectory { directory in
+        let manager = FileManager.default
+        let output = directory.appendingPathComponent("destination")
+        try manager.createDirectory(at: output, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("shown.png")
+        let original = directory.appendingPathComponent("image.png")
+        let other = output.appendingPathComponent("image.png")
+        let contents = Data([1])
+        try contents.write(to: original)
+        try manager.createSymbolicLink(atPath: source.path, withDestinationPath: "image.png")
+        switch destinationReferent {
+        case "different": try contents.write(to: other)
+        case "viaSource": try manager.createSymbolicLink(at: other, withDestinationURL: source)
+        case "same": try manager.linkItem(at: original, to: other)
+        default: break
+        }
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        if destinationReferent == "same" {
+            let saved = try ImageTransfer.run(record: record, directory: output, mode: .move, collision: .fail)
+            #expect(try manager.destinationOfSymbolicLink(atPath: saved.path) == "image.png")
+            #expect(try Data(contentsOf: saved) == contents)
+        } else {
+            do {
+                _ = try ImageTransfer.run(record: record, directory: output, mode: .move, collision: .fail)
+                Issue.record("Moving this link would change its referent")
+            } catch TransferError.relativeLinkWouldChange {}
+            #expect(try Data(contentsOf: source) == contents)
+            #expect(!ImageTransfer.exists(output.appendingPathComponent("shown.png")))
+        }
+    }
+}
+
+@Test(arguments: [false, true], [false, true])
+func crossVolumeLinkMoveRecoversAfterPublication(replaceLink: Bool, sourceRecreated: Bool) throws {
+    try withTempDirectory { directory in
+        let manager = FileManager.default
+        let destination = directory.appendingPathComponent("destination")
+        let trash = directory.appendingPathComponent("Trash")
+        for folder in [destination, trash] { try manager.createDirectory(at: folder, withIntermediateDirectories: false) }
+        let source = directory.appendingPathComponent("shown.png")
+        let target = destination.appendingPathComponent("shown.png")
+        let published = destination.appendingPathComponent("shown-1.png")
+        let image = directory.appendingPathComponent("image.png")
+        let other = destination.appendingPathComponent("image.png")
+        try Data([1]).write(to: image)
+        try manager.linkItem(at: image, to: other)
+        try manager.createSymbolicLink(atPath: source.path, withDestinationPath: "image.png")
+        try Data([2]).write(to: target)
+
+        do {
+            _ = try ImageTransfer.moveAcrossVolumes(source, target: target, collision: .keepBoth, trashDirectory: {
+                try Data([3]).write(to: replaceLink ? published : other, options: .atomic)
+                if sourceRecreated { try Data([4]).write(to: source) }
+                return trash
+            })
+            Issue.record("The published link changed before the original was discarded")
+        } catch TransferError.partialMove(let output, let retained, let error) {
+            #expect(output == published)
+            guard case .relativeLinkWouldChange? = error as? TransferError else {
+                Issue.record("Expected a changed relative link")
+                return
+            }
+            #expect(try manager.destinationOfSymbolicLink(atPath: retained.path) == "image.png")
+            if sourceRecreated {
+                #expect(retained != source)
+                #expect(try Data(contentsOf: source) == Data([4]))
+            } else {
+                #expect(retained == source)
+                #expect(try Data(contentsOf: source) == Data([1]))
+            }
+            #expect(try Data(contentsOf: published) == Data([3]))
+            #expect(try Data(contentsOf: target) == Data([2]))
+            #expect(try manager.contentsOfDirectory(atPath: trash.path).isEmpty)
+        }
     }
 }
 
