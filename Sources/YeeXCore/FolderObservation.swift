@@ -3,10 +3,12 @@ import Foundation
 public struct FolderObservation {
     public enum PollAction: Equatable { case keepPolling, scan, requireReload, idle }
 
+    private static let maximumInitialPollRetries = 3
     public private(set) var scanning = false
     public private(set) var requiresReload = false
     private var retrying = false
     private var snapshot: Set<String>?
+    private var initialPollRetries = 0
     private var changedDuringScan = false
     private var idlePolls = 0
 
@@ -24,8 +26,9 @@ public struct FolderObservation {
         scanning = false
         if let result {
             snapshot = result.candidateNames
+            initialPollRetries = 0
         } else {
-            requiresReload = retrying || changedDuringScan
+            requiresReload = retrying || changedDuringScan || initialPollRetries >= Self.maximumInitialPollRetries
         }
         let scanAgain = result != nil && changedDuringScan
         changedDuringScan = false
@@ -42,11 +45,9 @@ public struct FolderObservation {
 
     public mutating func poll(_ names: Set<String>) -> PollAction {
         guard !scanning, !requiresReload else { return .requireReload }
-        guard let previous = snapshot else {
-            snapshot = names
-            return .keepPolling
-        }
-        if names != previous {
+        // Only a successful scan establishes which entries the catalog has seen.
+        if names != snapshot {
+            if snapshot == nil { initialPollRetries += 1 }
             idlePolls = 0
             return .scan
         }

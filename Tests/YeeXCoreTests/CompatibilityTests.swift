@@ -942,6 +942,48 @@ func thumbnailsShareDecodesAndRespectReload(invalidateFolder: Bool) async throws
     #expect(observer.poll(["a.png"]) == .scan)
 }
 
+@Test(arguments: [0, 1, 2])
+func pollRetriesAfterAnInitialScanFailure(failedRetries: Int) {
+    var observer = FolderObservation()
+    let names: Set<String> = ["existing.png"]
+    observer.begin()
+    _ = observer.finish(nil)
+    for _ in 0..<failedRetries {
+        #expect(observer.poll(names) == .scan)
+        observer.begin()
+        _ = observer.finish(nil)
+        #expect(!observer.requiresReload)
+    }
+    #expect(observer.poll(names) == .scan)
+    observer.begin()
+    _ = observer.finish(ScanResult(candidateNames: names))
+    #expect(observer.poll(names) == .keepPolling)
+}
+
+@Test func pollRequiresReloadWhenInitialScanRetriesKeepFailing() {
+    var observer = FolderObservation()
+    let names: Set<String> = ["existing.png"]
+    observer.begin()
+    _ = observer.finish(nil)
+
+    for attempt in 1...3 {
+        #expect(observer.poll(names) == .scan)
+        observer.begin()
+        _ = observer.finish(nil)
+        #expect(observer.requiresReload == (attempt == 3))
+    }
+    #expect(observer.poll(names) == .requireReload)
+
+    observer.begin()
+    _ = observer.finish(ScanResult(candidateNames: names))
+    #expect(!observer.requiresReload)
+    #expect(observer.poll(names) == .keepPolling)
+    #expect(observer.poll(["another.png"]) == .scan)
+    observer.begin()
+    _ = observer.finish(nil)
+    #expect(!observer.requiresReload)
+}
+
 @Test func pollRetainsLastSuccessfulBaseline() {
     var observer = FolderObservation()
     observer.begin()
