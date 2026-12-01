@@ -47,7 +47,7 @@ final class Canvas: NSView {
 
     func show(_ image: CGImage?, reset: Bool) {
         self.image = image
-        if reset { fit() }
+        if reset { fit() } else { clampPan() }
         needsDisplay = true
     }
 

@@ -606,7 +606,8 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                 }
                 if let image, latest != nil {
                     loadTask = nil
-                    display(next, image, continueForward: order.map { ($0, forward) })
+                    display(next, image, continueForward: order.map { ($0, forward) },
+                            preserveView: refresh && current?.id == next.id)
                     return
                 }
                 let currentID = current?.id
@@ -631,13 +632,14 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func display(_ record: ImageRecord, _ decoded: DecodedImage, continueForward: (BrowseOrder, Bool)?) {
+    private func display(_ record: ImageRecord, _ decoded: DecodedImage, continueForward: (BrowseOrder, Bool)?,
+                         preserveView: Bool = false) {
         imageWork.end()
         current = record
         intended = record.id
         window?.title = "YeeX — \(record.url.lastPathComponent)"
         window?.representedURL = record.url
-        canvas.show(decoded.image, reset: true)
+        canvas.show(decoded.image, reset: !preserveView)
         canvas.setAccessibilityLabel(record.url.lastPathComponent)
         coverFlowThumbnail = nil
         refreshCoverFlow()
