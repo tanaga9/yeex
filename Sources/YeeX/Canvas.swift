@@ -157,7 +157,7 @@ final class Canvas: NSView {
         let vertical = abs(dy) >= abs(dx)
         let size = displayedSize
         if vertical ? size.height > bounds.height + 0.5 : size.width > bounds.width + 0.5 {
-            if vertical { pan.y += dy } else { pan.x += dx }
+            if vertical { pan.y -= dy } else { pan.x += dx }
             clampPan()
             needsDisplay = true
             return
