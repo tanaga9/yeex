@@ -27,6 +27,7 @@ final class Canvas: NSView {
     private var smartZoomOrigin: (zoom: Zoom, pan: CGPoint)?
     private var zoomAnimation: ZoomAnimation?
     private var zoomTimer: Timer?
+    private var isPanningScrollGesture = false
     private lazy var scrollNavigation = ScrollNavigation(isFree: { [weak self] in
         self?.controller?.freeScroll == true
     }, onDecay: { [weak self] in
@@ -294,26 +295,53 @@ final class Canvas: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let controller else { return }
-        let dx = event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 40)
-        let dy = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 40)
-        guard dx != 0 || dy != 0 else { return }
-        let vertical = abs(dy) >= abs(dx)
+        _ = scrollImage(with: event, pointerInside: true)
+    }
+
+    func scrollImage(with event: NSEvent, pointerInside: Bool) -> Bool {
+        let multiplier: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 40
+        let delta = CGPoint(x: event.scrollingDeltaX * multiplier, y: event.scrollingDeltaY * multiplier)
+        return scrollImage(by: delta, phase: event.phase, momentumPhase: event.momentumPhase, pointerInside: pointerInside)
+    }
+
+    func scrollImage(by delta: CGPoint, phase: NSEvent.Phase, momentumPhase: NSEvent.Phase, pointerInside: Bool) -> Bool {
+        let hasPhase = !phase.isEmpty || !momentumPhase.isEmpty
+        if !hasPhase || phase.contains(.mayBegin) || phase.contains(.began) {
+            isPanningScrollGesture = false
+        }
+        guard pointerInside || isPanningScrollGesture else { return false }
+
+        let cancelled = phase.contains(.cancelled) || momentumPhase.contains(.cancelled)
+        defer {
+            // The fingers can lift before AppKit starts sending momentum events.
+            if cancelled || momentumPhase.contains(.ended) { isPanningScrollGesture = false }
+        }
+        guard !cancelled, delta != .zero else { return true }
+
+        let vertical = abs(delta.y) >= abs(delta.x)
         let size = presentedImageRect.size
-        if vertical ? size.height > bounds.height + 0.5 : size.width > bounds.width + 0.5 {
-            takeOverZoomAnimation()
-            if vertical { pan.y -= dy } else { pan.x += dx }
-            clampPan()
-            needsDisplay = true
-            return
+        let canPanX = size.width > bounds.width + 0.5
+        let canPanY = size.height > bounds.height + 0.5
+        if isPanningScrollGesture || (vertical ? canPanY : canPanX) {
+            isPanningScrollGesture = hasPhase
+            let movement = CGPoint(x: canPanX ? delta.x : 0, y: canPanY ? -delta.y : 0)
+            if movement != .zero {
+                takeOverZoomAnimation()
+                pan.x += movement.x
+                pan.y += movement.y
+                clampPan()
+                needsDisplay = true
+            }
+            return true
         }
 
-        guard zoomAnimation == nil else { return }
+        guard zoomAnimation == nil else { return true }
 
-        if let forward = scrollNavigation.accumulate(vertical ? dy : dx, vertical: vertical) {
-            controller.navigate(vertical: vertical, forward: forward)
+        if let forward = scrollNavigation.accumulate(vertical ? delta.y : delta.x, vertical: vertical) {
+            controller?.navigate(vertical: vertical, forward: forward)
         }
         needsDisplay = true
+        return true
     }
 
     func stopScrollDecay() {

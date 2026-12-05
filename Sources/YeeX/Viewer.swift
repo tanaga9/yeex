@@ -88,13 +88,13 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         }
 
         let strips: [CoverFlowStrip] = [horizontalCoverFlow, verticalCoverFlow]
-        if let strip = strips.first(where: { containsPointer($0) }) {
+        let strip = strips.first(where: { containsPointer($0) })
+        if canvas.scrollImage(with: event, pointerInside: strip == nil && containsPointer(canvas)) { return true }
+        if let strip {
             strip.scrollImages(with: event)
             return true
         }
-        guard containsPointer(canvas) else { return false }
-        canvas.scrollWheel(with: event)
-        return true
+        return false
     }
 
     private func buildInterface(_ window: NSWindow) {

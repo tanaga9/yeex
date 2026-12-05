@@ -227,6 +227,42 @@ struct ViewerTests {
         #expect(try snapshot(of: canvas, centerRegion: region) == smallFit)
     }
 
+    @Test func diagonalScrollPansBothAxes() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 128, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        canvas.scale(by: 2)
+
+        #expect(canvas.scrollImage(by: CGPoint(x: 12, y: 8), phase: .began, momentumPhase: [], pointerInside: true))
+        let scrolled = try snapshot(of: canvas)
+
+        canvas.fit()
+        // At 2x, anchoring left and above center moves the image right and down.
+        canvas.scale(by: 2, around: CGPoint(x: 52, y: 72))
+        #expect(try snapshot(of: canvas) == scrolled)
+    }
+
+    @Test func panConsumesMomentumAtTheEdgeAndAcrossTheCanvasBoundary() throws {
+        let canvas = Canvas()
+        defer { canvas.stopScrollDecay() }
+        canvas.setFrameSize(NSSize(width: 256, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        canvas.scale(by: 1.5)
+
+        #expect(canvas.scrollImage(by: CGPoint(x: 0, y: 80), phase: .began, momentumPhase: [], pointerInside: true))
+        let edge = try snapshot(of: canvas)
+        #expect(canvas.scrollImage(by: CGPoint(x: 40, y: 8), phase: .changed, momentumPhase: [], pointerInside: true))
+        #expect(canvas.scrollImage(by: .zero, phase: .ended, momentumPhase: [], pointerInside: true))
+        #expect(canvas.scrollImage(by: CGPoint(x: 40, y: 8), phase: [], momentumPhase: .began, pointerInside: false))
+        #expect(try snapshot(of: canvas) == edge)
+        #expect(canvas.scrollImage(by: .zero, phase: [], momentumPhase: .ended, pointerInside: false))
+        #expect(!canvas.scrollImage(by: CGPoint(x: 40, y: 0), phase: .began, momentumPhase: [], pointerInside: false))
+
+        // A separate horizontal gesture can still browse on the axis that fits.
+        #expect(canvas.scrollImage(by: CGPoint(x: 40, y: 0), phase: .began, momentumPhase: [], pointerInside: true))
+        #expect(try snapshot(of: canvas) != edge)
+    }
+
     @Test(requiresDesktop) func resizingAndOpeningInfoKeepTheZoomedCenter() throws {
         _ = NSApplication.shared
         let viewer = Viewer()
