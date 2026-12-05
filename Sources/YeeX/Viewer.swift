@@ -290,7 +290,6 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         refreshMetadata()
         if !copy.isHidden { refreshDestinations(copy, mode: .copy) }
         if !move.isHidden { refreshDestinations(move, mode: .move) }
-        canvas.fit()
         window?.makeFirstResponder(canvas)
     }
 
@@ -753,7 +752,6 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     }
 
     func saveFrame() { window?.saveFrame(usingName: "YeeX Viewer") }
-    func windowDidResize(_ notification: Notification) { canvas.fit() }
     func windowWillClose(_ notification: Notification) {
         saveFrame()
         isClosed = true

@@ -4,10 +4,13 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YeeX
 
+private let requiresDesktop = ConditionTrait.enabled(if: CGSessionCopyCurrentDictionary() != nil,
+                                                     "Requires a macOS desktop session")
+
 @MainActor
-@Suite(.serialized, .enabled(if: CGSessionCopyCurrentDictionary() != nil, "Requires a macOS desktop session"))
+@Suite(.serialized)
 struct ViewerTests {
-    @Test func copyButtonUsesTheDestinationChangedInAnotherWindow() async throws {
+    @Test(requiresDesktop) func copyButtonUsesTheDestinationChangedInAnotherWindow() async throws {
         _ = NSApplication.shared
         let files = FileManager.default
         let temporary = files.temporaryDirectory.resolvingSymlinksInPath()
@@ -51,7 +54,7 @@ struct ViewerTests {
         #expect(!files.fileExists(atPath: folders[1].appendingPathComponent(source.lastPathComponent).path))
     }
 
-    @Test func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {
+    @Test(requiresDesktop) func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {
         _ = NSApplication.shared
         let files = FileManager.default
         let folder = files.temporaryDirectory.resolvingSymlinksInPath()
@@ -85,7 +88,7 @@ struct ViewerTests {
         #expect(try snapshot(of: canvas) == beforeReload)
     }
 
-    @Test func actualSizeDrawsSmallImageAtOneBackingPixelPerImagePixel() throws {
+    @Test(requiresDesktop) func actualSizeDrawsSmallImageAtOneBackingPixelPerImagePixel() throws {
         _ = NSApplication.shared
         // An odd backing width puts the centered image between pixels before alignment.
         let rect = NSRect(x: 0, y: 0, width: 640.5, height: 640.5)
@@ -108,6 +111,146 @@ struct ViewerTests {
             }
         }
         #expect(redPixelCount == 16 * 16)
+    }
+
+    @Test func zoomOutStopsAtFitAndActualSizeCanStillBeSmaller() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 128, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        let fitted = try snapshot(of: canvas)
+
+        canvas.scale(by: 2)
+        canvas.scale(by: 0.4)
+        #expect(try snapshot(of: canvas) == fitted)
+        canvas.scale(by: 0.8)
+        #expect(try snapshot(of: canvas) == fitted)
+
+        canvas.actualSize()
+        let actual = try snapshot(of: canvas)
+        #expect(actual != fitted)
+        canvas.scale(by: 0.8)
+        #expect(try snapshot(of: canvas) == actual)
+
+        canvas.scale(by: 1.25)
+        let aboveActual = try snapshot(of: canvas)
+        #expect(aboveActual != actual)
+        #expect(aboveActual != fitted)
+        canvas.scale(by: 0.5)
+        #expect(try snapshot(of: canvas) == actual)
+    }
+
+    @Test func smartZoomUsesThePointerAndTogglesBackToFit() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 128, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        let fitted = try snapshot(of: canvas)
+        canvas.scale(by: 1.5)
+        let centered = try snapshot(of: canvas)
+        canvas.fit()
+
+        let point = CGPoint(x: 88, y: 88)
+        canvas.toggleSmartZoom(around: point)
+        let zoomed = try snapshot(of: canvas)
+        #expect(zoomed != fitted)
+        #expect(zoomed != centered)
+        canvas.toggleSmartZoom(around: point)
+        #expect(try snapshot(of: canvas) == fitted)
+        canvas.toggleSmartZoom(around: point)
+        #expect(try snapshot(of: canvas) == zoomed)
+    }
+
+    @Test func smartZoomCanReachActualSizeAndRestoreManualZoom() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 8, height: 8))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        canvas.actualSize()
+        let actual = try snapshot(of: canvas)
+
+        canvas.fit()
+        canvas.scale(by: 1.25)
+        let previous = try snapshot(of: canvas)
+        #expect(previous != actual)
+        let center = CGPoint(x: 4, y: 4)
+        canvas.toggleSmartZoom(around: center)
+        #expect(try snapshot(of: canvas) == actual)
+        canvas.toggleSmartZoom(around: center)
+        #expect(try snapshot(of: canvas) == previous)
+    }
+
+    @Test func smartZoomCanZoomOutAndRestoreThePannedView() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 128, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        let fitted = try snapshot(of: canvas)
+        let point = CGPoint(x: 80, y: 80)
+        canvas.scale(by: 2, around: point)
+        let panned = try snapshot(of: canvas)
+
+        canvas.toggleSmartZoom(around: point)
+        #expect(try snapshot(of: canvas) == fitted)
+        canvas.toggleSmartZoom(around: point)
+        #expect(try snapshot(of: canvas) == panned)
+    }
+
+    @Test func smartZoomWorksOnTheFirstTapAfterResizingToFit() throws {
+        let canvas = Canvas()
+        canvas.setFrameSize(NSSize(width: 128, height: 128))
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        canvas.toggleSmartZoom(around: CGPoint(x: 64, y: 64))
+
+        canvas.setFrameSize(NSSize(width: 256, height: 256))
+        let fitted = try snapshot(of: canvas)
+        let center = CGPoint(x: 128, y: 128)
+        canvas.toggleSmartZoom(around: center)
+        #expect(try snapshot(of: canvas) != fitted)
+        canvas.toggleSmartZoom(around: center)
+        #expect(try snapshot(of: canvas) == fitted)
+    }
+
+    @Test func canvasResizePreservesManualZoomAndUpdatesFit() throws {
+        let canvas = Canvas()
+        let small = CGSize(width: 128, height: 128)
+        let large = CGSize(width: 160, height: 160)
+        let region = CGSize(width: 96, height: 96)
+        canvas.setFrameSize(small)
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        let smallFit = try snapshot(of: canvas, centerRegion: region)
+
+        canvas.scale(by: 2, around: CGPoint(x: 88, y: 88))
+        let zoomed = try snapshot(of: canvas, centerRegion: region)
+        canvas.setFrameSize(large)
+        #expect(try snapshot(of: canvas, centerRegion: region) == zoomed)
+
+        canvas.fit()
+        #expect(try snapshot(of: canvas, centerRegion: region) != smallFit)
+        canvas.setFrameSize(small)
+        #expect(try snapshot(of: canvas, centerRegion: region) == smallFit)
+    }
+
+    @Test(requiresDesktop) func resizingAndOpeningInfoKeepTheZoomedCenter() throws {
+        _ = NSApplication.shared
+        let viewer = Viewer()
+        defer { viewer.close() }
+        let window = try #require(viewer.window)
+        let canvas = try #require(window.initialFirstResponder as? Canvas)
+        window.setContentSize(NSSize(width: 800, height: 600))
+        window.contentView?.layoutSubtreeIfNeeded()
+        canvas.show(try redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), reset: true)
+        canvas.scale(by: 2, around: CGPoint(x: canvas.bounds.midX + 40, y: canvas.bounds.midY + 40))
+        let region = CGSize(width: 192, height: 192)
+        let zoomed = try snapshot(of: canvas, centerRegion: region)
+
+        let beforeResize = canvas.bounds.size
+        window.setContentSize(NSSize(width: 920, height: 720))
+        window.contentView?.layoutSubtreeIfNeeded()
+        try #require(canvas.bounds.size != beforeResize)
+        #expect(try snapshot(of: canvas, centerRegion: region) == zoomed)
+
+        let beforePanel = canvas.bounds.size
+        viewer.toggleInfo()
+        window.contentView?.layoutSubtreeIfNeeded()
+        try #require(canvas.bounds.size != beforePanel)
+        #expect(try snapshot(of: canvas, centerRegion: region) == zoomed)
     }
 
     private func copyButton(in view: NSView, to folder: URL) -> ActionButton? {
@@ -140,18 +283,22 @@ struct ViewerTests {
         return try #require(bitmap.makeImage())
     }
 
-    private func snapshot(of canvas: Canvas) throws -> Data {
-        let bitmap = try render(canvas, scale: 1)
+    private func snapshot(of canvas: Canvas, centerRegion: CGSize? = nil) throws -> Data {
+        let bitmap = try render(canvas, scale: 1, centerRegion: centerRegion)
         return Data(bytes: try #require(bitmap.data), count: bitmap.height * bitmap.bytesPerRow)
     }
 
-    private func render(_ canvas: Canvas, scale: CGFloat) throws -> CGContext {
-        let width = Int((canvas.bounds.width * scale).rounded(.up))
-        let height = Int((canvas.bounds.height * scale).rounded(.up))
+    private func render(_ canvas: Canvas, scale: CGFloat, centerRegion: CGSize? = nil) throws -> CGContext {
+        let size = centerRegion ?? canvas.bounds.size
+        let width = Int((size.width * scale).rounded(.up))
+        let height = Int((size.height * scale).rounded(.up))
         try #require(width > 0 && height > 0)
         let bitmap = try bitmapContext(width: width, height: height)
         bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
         bitmap.scaleBy(x: scale, y: scale)
+        if centerRegion != nil {
+            bitmap.translateBy(x: size.width / 2 - canvas.bounds.midX, y: size.height / 2 - canvas.bounds.midY)
+        }
         let previous = NSGraphicsContext.current
         defer { NSGraphicsContext.current = previous }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)

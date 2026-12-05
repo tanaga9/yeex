@@ -41,7 +41,8 @@ GitHub may require Workflows write permission when creating a tag for an older c
 | Change the vertical or horizontal sort order | V or H in the toolbar, or Vertical Sort or Horizontal Sort in the View menu |
 | Toggle looping or polling | Loop or Poll in the toolbar or View menu |
 | Toggle Free Scroll | View menu |
-| Zoom and pan | `+` or `-`, pinch, or scroll and drag while zoomed in |
+| Zoom and pan | `+` or `-`, pinch, or scroll and drag while zoomed in. Zooming out stops at the fitted size. |
+| Smart Zoom into an image detail or return to the previous view | Double-tap with two fingers on a trackpad |
 | Fit the image to the window or show it at actual size | ⌘0 or ⌥⌘1 |
 | Fit the window to the image | Double-click the image |
 | Copy or move an image | ⌘1–9 or ⇧1–9 |
