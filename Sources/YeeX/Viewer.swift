@@ -109,6 +109,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         canvasColumn.alignment = .width
         canvasColumn.spacing = 0
         canvasColumn.detachesHiddenViews = true
+        horizontalCoverFlow.isHidden = true
         canvasColumn.setContentHuggingPriority(.defaultLow, for: .horizontal)
         canvasColumn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let imageArea = NSStackView(views: [canvasColumn, verticalCoverFlow])
