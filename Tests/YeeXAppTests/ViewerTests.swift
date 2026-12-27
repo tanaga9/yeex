@@ -54,6 +54,48 @@ struct ViewerTests {
         #expect(!files.fileExists(atPath: folders[1].appendingPathComponent(source.lastPathComponent).path))
     }
 
+    @Test(requiresDesktop) func holdingMoveShortcutDoesNotMoveTheNextImage() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let destination = folder.appendingPathComponent("Moved", isDirectory: true)
+        try files.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("first.png")
+        let second = folder.appendingPathComponent("second.png")
+        try writePNG(redImage(), to: first)
+        try writePNG(redImage(), to: second)
+
+        let suite = "YeeXAppTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let viewer = Viewer(destinationDefaults: defaults)
+        defer { viewer.close() }
+        viewer.setDestination(destination.path, slot: 1, mode: .move)
+        viewer.open(first)
+        try await waitUntil { viewer.displayedRecord?.name == first.lastPathComponent }
+
+        func moveKey(repeating: Bool) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                          context: nil, characters: "!", charactersIgnoringModifiers: "1",
+                                          isARepeat: repeating, keyCode: 18))
+        }
+
+        #expect(viewer.handleTransferKey(try moveKey(repeating: false)))
+        try await waitUntil { !viewer.transferInProgress && viewer.displayedRecord?.name == second.lastPathComponent }
+        #expect(files.fileExists(atPath: destination.appendingPathComponent(first.lastPathComponent).path))
+
+        #expect(viewer.handleTransferKey(try moveKey(repeating: true)))
+        try await waitUntil { !viewer.transferInProgress }
+        #expect(files.fileExists(atPath: second.path))
+
+        #expect(viewer.handleTransferKey(try moveKey(repeating: false)))
+        try await waitUntil { !viewer.transferInProgress }
+        #expect(!files.fileExists(atPath: second.path))
+        #expect(files.fileExists(atPath: destination.appendingPathComponent(second.lastPathComponent).path))
+    }
+
     @Test(requiresDesktop) func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {
         _ = NSApplication.shared
         let files = FileManager.default
@@ -63,12 +105,16 @@ struct ViewerTests {
         defer { try? files.removeItem(at: folder) }
         let source = folder.appendingPathComponent("image.png")
         try writePNG(redImage(in: CGRect(x: 6, y: 6, width: 4, height: 4)), to: source)
+        // Opening and rescanning can return different spellings of the same path (/var and /private/var).
+        let sourcePath = source.resolvingSymlinksInPath().path
 
         let viewer = Viewer()
         defer { viewer.close() }
         let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
         viewer.open(source)
-        try await waitUntil { viewer.displayedRecord?.url.path == source.path && canvas.image != nil }
+        try await waitUntil {
+            canvas.image != nil && viewer.displayedRecord?.url.resolvingSymlinksInPath().path == sourcePath
+        }
         let original = try #require(canvas.image)
         viewer.window?.contentView?.layoutSubtreeIfNeeded()
 
@@ -84,7 +130,7 @@ struct ViewerTests {
         viewer.reload()
         // Hold the original so a fresh decode can be distinguished by identity.
         try await waitUntil { canvas.image.map { $0 !== original } == true }
-        #expect(viewer.displayedRecord?.url.path == source.path)
+        #expect(viewer.displayedRecord?.url.resolvingSymlinksInPath().path == sourcePath)
         #expect(try snapshot(of: canvas) == beforeReload)
     }
 

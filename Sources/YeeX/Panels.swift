@@ -193,6 +193,7 @@ extension Viewer {
         if modifiers == .command { mode = .copy }
         else if modifiers == .shift { mode = .move }
         else { return false }
+        if mode == .move && event.isARepeat { return true }
         performTransfer(slot, mode: mode, path: destinations(mode)[String(slot)])
         return true
     }
