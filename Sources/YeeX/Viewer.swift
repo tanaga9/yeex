@@ -7,6 +7,13 @@ private let metadataQueue = DispatchQueue(label: "YeeX metadata", qos: .utility)
 
 @MainActor
 final class Viewer: NSWindowController, NSWindowDelegate {
+    private struct Navigation {
+        let vertical: Bool
+        var forward: Bool
+        var skipUnreadable = true
+        var fallback: String?
+    }
+
     private let canvas = Canvas()
     private let horizontalCoverFlow = CoverFlowStrip(orientation: .horizontal)
     private let verticalCoverFlow = CoverFlowStrip(orientation: .vertical)
@@ -26,6 +33,8 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     private let seed = UUID()
     private var vertical: BrowseOrder = .mtime
     private var horizontal: BrowseOrder = .random
+    private var lastDirection: (vertical: Bool, forward: Bool)?
+    private var pendingNavigation: Navigation?
     private var loop = false
     private(set) var freeScroll = false
     private var polling = false
@@ -48,7 +57,10 @@ final class Viewer: NSWindowController, NSWindowDelegate {
     private var isClosed = false
     var isEmpty: Bool { folder == nil && opening == nil }
     var emptyMessage = "Open an image or folder"
-    var transferInProgress = false
+    var activeTransfer: (mode: TransferMode, id: String)?
+    var transferInProgress: Bool { activeTransfer != nil }
+    private var movingID: String? { activeTransfer?.mode == .move ? activeTransfer?.id : nil }
+    private var deferredMoveScan = false
     var displayedRecord: ImageRecord? { current }
 
     init(destinationDefaults: UserDefaults = .standard) {
@@ -121,7 +133,9 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         imageArea.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for strip in [horizontalCoverFlow, verticalCoverFlow] {
             let vertical = strip.orientation == .vertical
-            strip.selectImage = { [weak self] id in self?.selectCoverFlowImage(id) }
+            strip.selectImage = { [weak self] id, offset in
+                self?.selectCoverFlowImage(id, vertical: vertical, offset: offset)
+            }
             strip.step = { [weak self] forward in self?.navigate(vertical: vertical, forward: forward) }
         }
         body.addArrangedSubview(imageArea)
@@ -257,10 +271,11 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         strip.show(records, centerThumbnail: coverFlowThumbnail)
     }
 
-    private func selectCoverFlowImage(_ id: String) {
+    private func selectCoverFlowImage(_ id: String, vertical: Bool, offset: Int) {
         window?.makeFirstResponder(canvas)
         guard id != intended, let record = catalog[id] else { return }
-        request(record, order: nil, forward: true)
+        let step = Navigation(vertical: vertical, forward: offset < 0, skipUnreadable: false)
+        request(record, navigation: offset == 0 ? nil : step)
     }
 
     @objc func fitImage() { canvas.fit() }
@@ -396,6 +411,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
 
     private func presentExplicit(_ record: ImageRecord, decoded: DecodedImage) {
         cancel(&loadTask)
+        lastDirection = nil
         failedDecodes.removeValue(forKey: record.id)
         movedDuringScan.remove(record.id)
         catalog.upsert(record)
@@ -406,6 +422,7 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                               initial: (ImageRecord, DecodedImage)? = nil) {
         folderWork.end()
         cancel(&loadTask)
+        lastDirection = nil
         intended = nil
         clearImage()
         folder = url
@@ -491,7 +508,12 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         folderWork.scan = nil
         let scanAgain = folderWork.observation.finish(result) || folderWork.reloadPending
         if result != nil {
-            for id in Array(catalog.ids) where !scanned.contains(id) { catalog.remove(id) }
+            // A watched move can remove its source before didMove chooses the next image.
+            let moving = movingID
+            for id in Array(catalog.ids) where !scanned.contains(id) {
+                if id == moving { deferredMoveScan = true }
+                else { catalog.remove(id) }
+            }
             if let current, catalog[current.id] == nil {
                 if let intended, catalog[intended] != nil { clearImage() }
                 else {
@@ -500,19 +522,22 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                     clearImage()
                 }
             }
-            if cacheInvalidated {
+            if let moving, current?.id == moving, intended == moving {
+                deferredMoveScan = true
+            } else if cacheInvalidated {
                 horizontalCoverFlow.show([:])
                 verticalCoverFlow.show([:])
                 let updated = [intended, current?.id].compactMap { $0.flatMap { catalog[$0] } }.first
-                cancel(&loadTask)
                 if let updated {
-                    request(updated, order: nil, forward: true, preserveView: true)
+                    let navigation = updated.id == intended && loadTask != nil ? pendingNavigation : nil
+                    request(updated, navigation: navigation, preserveView: true)
                 } else {
+                    cancel(&loadTask)
                     intended = nil
                 }
             } else if loadTask == nil, let current, let updated = catalog[current.id],
                       updated != current || (!scanAgain && current.id == refreshAfterScan) {
-                request(updated, order: nil, forward: true, refresh: true, preserveView: true)
+                request(updated, refresh: true, preserveView: true)
             }
         }
         scanned.removeAll(keepingCapacity: true)
@@ -579,28 +604,29 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         guard let anchor = intended ?? current?.id,
               let id = catalog.neighbor(anchor, order: order, forward: forward, loop: loop),
               id != anchor, let record = catalog[id] else { return }
-        request(record, order: order, forward: forward)
+        request(record, navigation: Navigation(vertical: vertical, forward: forward))
     }
 
     private func loadFirst() {
         if let id = catalog.first(.mtime), let record = catalog[id] {
-            request(record, order: nil, forward: true)
+            request(record)
         }
     }
 
-    private func request(_ record: ImageRecord, order: BrowseOrder?, forward: Bool, refresh: Bool = false,
-                         preserveView: Bool = false, fallback: String? = nil) {
+    private func request(_ record: ImageRecord, navigation: Navigation? = nil,
+                         refresh: Bool = false, preserveView: Bool = false) {
         cancel(&loadTask)
         cancel(&imageWork.prefetch)
         intended = record.id
+        pendingNavigation = navigation
+        let order = navigation.map { $0.vertical ? vertical : horizontal }
         loadTask = Task { [weak self] in
             guard let self else { return }
             var candidate: ImageRecord? = record
-            var forward = forward
-            var fallback = fallback
             while let next = candidate {
                 let image = await imagePipeline.image(next, refresh: refresh && next.id == record.id)
                 guard !Task.isCancelled else { return }
+                let forward = pendingNavigation?.forward ?? true
                 let latest = catalog[next.id]
                 if let latest, latest != next {
                     candidate = latest
@@ -608,20 +634,28 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                 }
                 if let image, latest != nil {
                     loadTask = nil
+                    if let navigation { lastDirection = (navigation.vertical, forward) }
+                    pendingNavigation = nil
                     display(next, image, continueForward: order.map { ($0, forward) },
                             preserveView: preserveView && current?.id == next.id)
                     return
                 }
                 let currentID = current?.id
-                let neighbor = order.flatMap { catalog.neighbor(next.id, order: $0, forward: forward, loop: loop) }
+                if next.id == currentID, next.id == movingID {
+                    deferredMoveScan = true
+                    break
+                }
+                let neighbor = navigation?.skipUnreadable == true
+                    ? order.flatMap { catalog.neighbor(next.id, order: $0, forward: forward, loop: loop) }
+                    : nil
                 if latest != nil { failedDecodes[next.id] = next }
                 catalog.remove(next.id)
                 if next.id == currentID { clearImage() }
                 candidate = (order == nil && current == nil ? catalog.first(.mtime) : neighbor)
                     .flatMap { $0 == currentID ? nil : catalog[$0] }
-                if candidate == nil, let other = fallback {
-                    fallback = nil
-                    forward.toggle()
+                if candidate == nil, let other = pendingNavigation?.fallback {
+                    pendingNavigation?.fallback = nil
+                    pendingNavigation?.forward.toggle()
                     candidate = catalog[other]
                 }
                 intended = candidate?.id
@@ -630,7 +664,10 @@ final class Viewer: NSWindowController, NSWindowDelegate {
             }
             guard !Task.isCancelled else { return }
             intended = current?.id
+            pendingNavigation = nil
             loadTask = nil
+            // The previous image may have moved while this selection failed to decode.
+            if current == nil { loadFirst() }
         }
     }
 
@@ -709,22 +746,36 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         refreshMetadata()
     }
 
+    func finishTransfer() {
+        let rescan = deferredMoveScan && movingID.flatMap { catalog[$0] } != nil
+        activeTransfer = nil
+        deferredMoveScan = false
+        // Reconcile the held entry if the move was cancelled or failed.
+        if rescan, folderWork.observation.changed() { beginScan() }
+    }
+
     func didMove(_ record: ImageRecord) {
         guard !isClosed else { return }
-        let down = catalog.neighbor(record.id, order: vertical, forward: false, loop: loop)
-        let up = catalog.neighbor(record.id, order: vertical, forward: true, loop: loop)
+        let direction = lastDirection ?? (vertical: true, forward: false)
+        let order = direction.vertical ? vertical : horizontal
+        let next = catalog.neighbor(record.id, order: order, forward: direction.forward, loop: loop)
+        let opposite = catalog.neighbor(record.id, order: order, forward: !direction.forward, loop: loop)
         if folderWork.observation.scanning { movedDuringScan.insert(record.id) }
         catalog.remove(record.id)
+        defer { updateStatus() }
         if current?.id == record.id {
+            clearImage()
+            // Keep a newer selection in flight. A refresh of the moved image must still stop.
+            if loadTask != nil, let intended, catalog[intended] != nil { return }
             cancel(&loadTask)
             intended = nil
-            clearImage()
-            let target = down.flatMap { catalog[$0] } ?? up.flatMap { catalog[$0] }
-            if let target {
-                request(target, order: vertical, forward: target.id != down, fallback: target.id == down ? up : nil)
+            if let next, let target = catalog[next] {
+                request(target, navigation: Navigation(vertical: direction.vertical, forward: direction.forward,
+                                                       fallback: opposite))
+            } else if let opposite, let target = catalog[opposite] {
+                request(target, navigation: Navigation(vertical: direction.vertical, forward: !direction.forward))
             }
         }
-        updateStatus()
     }
 
     func message(_ text: String, persistent: Bool = false) {
@@ -741,9 +792,9 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func notify(_ title: String, detail: String) {
+    func notify(_ title: String, detail: String, isError: Bool = false) {
         guard !isClosed else { return }
-        notifications.post(title, detail: detail)
+        notifications.post(title, detail: detail, isError: isError)
     }
 
     private func updateStatus() {

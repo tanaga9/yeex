@@ -7,7 +7,7 @@ final class CoverFlowStrip: NSView {
     private static let scrollStep: CGFloat = 46
 
     let orientation: NSUserInterfaceLayoutOrientation
-    var selectImage: ((String) -> Void)?
+    var selectImage: ((_ id: String, _ offset: Int) -> Void)?
     var step: ((Bool) -> Void)?
     private var records: [Int: ImageRecord] = [:]
     private var visibleRecords: [Int: ImageRecord] = [:]
@@ -151,7 +151,7 @@ final class CoverFlowStrip: NSView {
     }
 
     @objc private func choose(_ sender: CoverTile) {
-        selectImage?(sender.record.id)
+        selectImage?(sender.record.id, sender.offset)
     }
 
     func scrollImages(with event: NSEvent) {
@@ -192,7 +192,7 @@ private final class CoverTile: NSButton {
     private let artwork = CALayer()
     private let picture = CALayer()
     private let vertical: Bool
-    private var offset = 0
+    private(set) var offset = 0
     private(set) var record: ImageRecord
     private(set) var needsThumbnail = true
 

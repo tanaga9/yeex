@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class WindowNotifications: NSStackView {
-    private var pending: [(title: String, detail: String, expiresAt: ContinuousClock.Instant)] = []
+    private var pending: [(title: String, detail: String, isError: Bool, expiresAt: ContinuousClock.Instant)] = []
     private let clock = ContinuousClock()
     private let visibleLimit = 3
     private let fadeOutDuration: TimeInterval = 0.22
@@ -18,8 +18,13 @@ final class WindowNotifications: NSStackView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func post(_ title: String, detail: String) {
-        pending.append((title, detail, clock.now + .seconds(3)))
+    func post(_ title: String, detail: String, isError: Bool = false) {
+        if isError {
+            if arrangedSubviews.count >= visibleLimit { arrangedSubviews.first?.removeFromSuperview() }
+            pending.insert((title, detail, true, clock.now + .seconds(6)), at: 0)
+        } else {
+            pending.append((title, detail, false, clock.now + .seconds(3)))
+        }
         showPending()
     }
 
@@ -35,7 +40,7 @@ final class WindowNotifications: NSStackView {
             guard notice.expiresAt > now else { continue }
             let fadeStart = notice.expiresAt - .seconds(fadeOutDuration)
             let animate = now < fadeStart && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            let banner = makeBanner(title: notice.title, detail: notice.detail)
+            let banner = makeBanner(title: notice.title, detail: notice.detail, isError: notice.isError)
             banner.alphaValue = animate ? 0 : 1
             addArrangedSubview(banner)
             if animate { fade(banner, to: 1, duration: 0.16) }
@@ -65,7 +70,7 @@ final class WindowNotifications: NSStackView {
         }
     }
 
-    private func makeBanner(title: String, detail: String) -> NSView {
+    private func makeBanner(title: String, detail: String, isError: Bool) -> NSView {
         let banner = NSVisualEffectView()
         banner.material = .popover
         banner.blendingMode = .withinWindow
@@ -75,9 +80,10 @@ final class WindowNotifications: NSStackView {
         banner.layer?.masksToBounds = true
 
         let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
+        let symbol = isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 19, weight: .medium))
-        icon.contentTintColor = .controlAccentColor
+        icon.contentTintColor = isError ? .systemOrange : .controlAccentColor
         icon.setAccessibilityElement(false)
 
         let heading = NSTextField(labelWithString: title)

@@ -227,10 +227,11 @@ extension Viewer {
     }
 
     private func transfer(_ record: ImageRecord, directory: URL, mode: TransferMode) {
-        transferInProgress = true
+        activeTransfer = (mode, record.id)
         Task { [weak self] in
             guard let self else { return }
-            defer { transferInProgress = false }
+            defer { finishTransfer() }
+            let failureTitle = mode == .move ? "Move failed" : "Copy failed"
             do {
                 let collision = try await Task.detached(priority: .utility) {
                     try ImageTransfer.resolveCollision(record: record, directory: directory, mode: mode)
@@ -264,10 +265,10 @@ extension Viewer {
                      .trashEntryChanged(retainedReplacement: .some(let retained)):
                     Self.showTransferRecovery(error, retained: retained)
                 default:
-                    message(error.localizedDescription)
+                    notify(failureTitle, detail: error.localizedDescription, isError: true)
                 }
             } catch {
-                message(error.localizedDescription)
+                notify(failureTitle, detail: error.localizedDescription, isError: true)
             }
         }
     }

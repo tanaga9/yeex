@@ -75,13 +75,6 @@ struct ViewerTests {
         viewer.open(first)
         try await waitUntil { viewer.displayedRecord?.name == first.lastPathComponent }
 
-        func moveKey(repeating: Bool) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
-                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
-                                          context: nil, characters: "!", charactersIgnoringModifiers: "1",
-                                          isARepeat: repeating, keyCode: 18))
-        }
-
         #expect(viewer.handleTransferKey(try moveKey(repeating: false)))
         try await waitUntil { !viewer.transferInProgress && viewer.displayedRecord?.name == second.lastPathComponent }
         #expect(files.fileExists(atPath: destination.appendingPathComponent(first.lastPathComponent).path))
@@ -94,6 +87,133 @@ struct ViewerTests {
         try await waitUntil { !viewer.transferInProgress }
         #expect(!files.fileExists(atPath: second.path))
         #expect(files.fileExists(atPath: destination.appendingPathComponent(second.lastPathComponent).path))
+    }
+
+    private func moveKey(repeating: Bool) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
+                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                      context: nil, characters: "!", charactersIgnoringModifiers: "1",
+                                      isARepeat: repeating, keyCode: 18))
+    }
+
+    enum BrowseStep { case up, down, left, right, thumbnail, open, upDuringMove }
+
+    @Test(requiresDesktop, arguments: [
+        ("a", BrowseStep.up, "c", false, ["e", "b"]),
+        ("e", .down, "c", false, ["a", "d"]),
+        ("d", .left, "c", false, ["b", "a"]),
+        ("b", .right, "c", false, ["d", "e"]),
+        ("b", .upDuringMove, "c", false, ["e", "b"]),
+        ("a", .thumbnail, "c", false, ["d", "e"]),
+        ("d", .right, "e", false, ["d", "c"]),
+        ("d", .right, "e", true, ["a", "b"]),
+        ("c", .open, "c", false, ["a", "d"])
+    ])
+    func moveContinuesBrowsing(start: String, step: BrowseStep, selected: String,
+                               loop: Bool, expected: [String]) async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let destination = folder.appendingPathComponent("Moved", isDirectory: true)
+        try files.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        // From c, all four directions have different neighbors. Up goes from newer to older.
+        for (index, name) in ["d", "a", "c", "e", "b"].enumerated() {
+            let file = folder.appendingPathComponent("\(name).png")
+            try writePNG(redImage(), to: file)
+            let date = Date(timeIntervalSince1970: TimeInterval(1000 - index))
+            try files.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        let suite = "YeeXAppTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let viewer = Viewer(destinationDefaults: defaults)
+        defer { viewer.close() }
+        viewer.setDestination(destination.path, slot: 1, mode: .move)
+        viewer.cycleHorizontal() // Filename
+        if loop { viewer.toggleLoop() }
+        viewer.open(folder.appendingPathComponent("\(start).png"))
+        try await waitUntil { viewer.displayedRecord?.name == "\(start).png" }
+        let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
+        let original = try #require(canvas.image)
+        viewer.reload()
+        try await waitUntil { canvas.image.map { $0 !== original } == true }
+
+        switch step {
+        case .up, .down: viewer.navigate(vertical: true, forward: step == .up)
+        case .left, .right, .upDuringMove: viewer.navigate(vertical: false, forward: step == .left)
+        case .thumbnail:
+            viewer.toggleVerticalCoverFlow()
+            viewer.toggleHorizontalCoverFlow()
+            let content = try #require(viewer.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            let button = try #require(thumbnailButton(in: content, named: "\(selected).png"))
+            button.performClick(nil)
+        case .open: break
+        }
+        try await waitUntil { viewer.displayedRecord?.name == "\(selected).png" }
+        for (index, name) in expected.enumerated() {
+            let record = try #require(viewer.displayedRecord)
+            let target = destination.appendingPathComponent(record.name)
+            if step == .upDuringMove && index == 0 {
+                viewer.activeTransfer = (.move, record.id)
+                try files.moveItem(at: record.url, to: target)
+                // Complete the move before the new selection can finish decoding.
+                viewer.navigate(vertical: true, forward: true)
+                viewer.didMove(record)
+                viewer.finishTransfer()
+            } else {
+                #expect(viewer.handleTransferKey(try moveKey(repeating: false)))
+            }
+            try await waitUntil { !viewer.transferInProgress && viewer.displayedRecord != nil }
+            #expect(files.fileExists(atPath: target.path))
+            try #require(viewer.displayedRecord?.name == "\(name).png")
+        }
+    }
+
+    @Test(requiresDesktop) func moveFailureRemainsVisibleThroughRescan() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("image.png")
+        try writePNG(redImage(), to: source)
+        let suite = "YeeXAppTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let viewer = Viewer(destinationDefaults: defaults)
+        defer { viewer.close() }
+        viewer.setDestination(folder.appendingPathComponent("missing").path, slot: 1, mode: .move)
+        let content = try #require(viewer.window?.contentView)
+        let notifications = try #require(content.subviews.compactMap { $0 as? WindowNotifications }.first)
+        let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
+        viewer.open(source)
+        try await waitUntil { viewer.displayedRecord?.name == source.lastPathComponent }
+        #expect(viewer.handleTransferKey(try moveKey(repeating: false)))
+        try await waitUntil { !viewer.transferInProgress && canvas.image != nil }
+        #expect(files.fileExists(atPath: source.path))
+        let original = try #require(canvas.image)
+        viewer.reload()
+        try await waitUntil { canvas.image.map { $0 !== original } == true }
+        let banner = try #require(notifications.arrangedSubviews.first)
+        func labels(in view: NSView) -> [String] {
+            if let label = view as? NSTextField { return [label.stringValue] }
+            return view.subviews.flatMap { labels(in: $0) }
+        }
+        let text = labels(in: banner)
+        #expect(text.contains("Move failed"))
+        #expect(text.contains { !$0.isEmpty && $0 != "Move failed" })
+    }
+
+    private func thumbnailButton(in view: NSView, named name: String) -> NSButton? {
+        if let strip = view as? CoverFlowStrip, strip.orientation == .horizontal {
+            return strip.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == name }
+        }
+        for child in view.subviews {
+            if let button = thumbnailButton(in: child, named: name) { return button }
+        }
+        return nil
     }
 
     @Test(requiresDesktop) func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {
