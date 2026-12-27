@@ -184,6 +184,45 @@ func identicalTransfersKeepTheDestination(mode: TransferMode) throws {
     }
 }
 
+@Test func repeatingCopySkipsAnUnchangedImage() throws {
+    try withTempDirectory { output in
+        let source = fixture("red.png")
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        let target = try ImageTransfer.run(record: record, directory: output, mode: .copy, collision: .fail)
+        let existing = try #require(ImageTransfer.existingDestination(at: target))
+        #expect(try ImageTransfer.resolveCollision(record: record, directory: output, mode: .copy)
+                == .identical(sourceTrashed: false))
+        #expect(ImageTransfer.existingDestination(at: target) == existing)
+        #expect(try Data(contentsOf: source) == Data(contentsOf: target))
+    }
+}
+
+@Test func lastUsedDateIsIgnoredOnlyForCopies() throws {
+    try withTempDirectory { directory in
+        let output = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        let source = directory.appendingPathComponent("image.png")
+        let target = output.appendingPathComponent("image.png")
+        try Data([1, 2]).write(to: source)
+        try Data([1, 2]).write(to: target)
+        var timestamp = timespec(tv_sec: 1234, tv_nsec: 0)
+        try #require(setxattr(target.path, "com.apple.lastuseddate#PS", &timestamp, MemoryLayout<timespec>.size, 0, 0) == 0)
+        let record = try FolderScanner.record(at: source, seed: UUID())
+        let existing = try #require(ImageTransfer.existingDestination(at: target))
+        #expect(try ImageTransfer.resolveCollision(record: record, directory: output, mode: .copy)
+                == .identical(sourceTrashed: false))
+        let move = try ImageTransfer.resolveCollision(record: record, directory: output, mode: .move) { _ in
+            Issue.record("A metadata mismatch must not trash the original")
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #expect(move == .existing(existing))
+        #expect(ImageTransfer.exists(source))
+        try Data([2, 1]).write(to: target)
+        let changed = try #require(ImageTransfer.existingDestination(at: target))
+        #expect(try ImageTransfer.resolveCollision(record: record, directory: output, mode: .copy) == .existing(changed))
+    }
+}
+
 @Test(arguments: [TransferMode.copy, .move], ["com.apple.ResourceFork", "org.yeex.test"])
 func collisionComparesExtendedAttributes(mode: TransferMode, attribute: String) throws {
     try withTempDirectory { directory in

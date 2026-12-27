@@ -115,6 +115,7 @@ public enum ImageTransfer {
         if mode == .copy, !existing.isRegularFile { return .existing(existing) }
         let sourceEntry = existingDestination(at: source)
         let sourceVersion = regularFileVersion(at: source)
+        let comparison: AttributeComparison = mode == .copy ? .copy : .exact
         guard matchesDisplayedRecord(record) else { throw TransferError.sourceChanged }
         guard let sourceEntry, let sourceVersion,
               let targetVersion = regularFileVersion(at: target),
@@ -122,8 +123,8 @@ public enum ImageTransfer {
               let sourceName = try? URL(fileURLWithPath: source.path).resourceValues(forKeys: [.nameKey]).name,
               let targetName = try? target.resourceValues(forKeys: [.nameKey]).name,
               sourceName == targetName,
-              let sourceHash = try? digest(at: source, version: sourceVersion),
-              let targetHash = try? digest(at: target, version: targetVersion),
+              let sourceHash = try? digest(at: source, version: sourceVersion, comparison: comparison),
+              let targetHash = try? digest(at: target, version: targetVersion, comparison: comparison),
               sourceHash == targetHash,
               regularFileVersion(at: source) == sourceVersion,
               regularFileVersion(at: target) == targetVersion,
@@ -155,6 +156,25 @@ public enum ImageTransfer {
         let attributes: [Data: SHA256.Digest]
     }
 
+    private enum AttributeComparison {
+        case exact, copy, trashed
+
+        // macOS can attach these independently to the local copy. A duplicate
+        // move may discard the source, so it still requires an exact match.
+        private static let accessGrants = Data("com.apple.macl".utf8)
+        private static let copyExceptions: Set<Data> = [
+            accessGrants, Data("com.apple.provenance".utf8), Data("com.apple.lastuseddate#PS".utf8)
+        ]
+
+        func ignores(_ key: Data) -> Bool {
+            switch self {
+            case .exact: false
+            case .copy: Self.copyExceptions.contains(key)
+            case .trashed: key == Self.accessGrants
+            }
+        }
+    }
+
     private static func openFile(at url: URL, version: ExistingDestination) throws -> FileHandle {
         // Nonblocking open also handles a path that has just been replaced by a FIFO.
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -170,13 +190,15 @@ public enum ImageTransfer {
         return ExistingDestination(info)
     }
 
-    private static func digest(at url: URL, version: ExistingDestination) throws -> FileDigest {
+    private static func digest(at url: URL, version: ExistingDestination,
+                               comparison: AttributeComparison) throws -> FileDigest {
         let handle = try openFile(at: url, version: version)
         defer { try? handle.close() }
-        return try digest(handle, size: version.size)
+        return try digest(handle, size: version.size, comparison: comparison)
     }
 
-    private static func digest(_ handle: FileHandle, size: off_t, excluding ignored: Data? = nil) throws -> FileDigest {
+    private static func digest(_ handle: FileHandle, size: off_t,
+                               comparison: AttributeComparison = .exact) throws -> FileDigest {
         try handle.seek(toOffset: 0)
         var hash = SHA256()
         var remaining = size
@@ -187,13 +209,19 @@ public enum ImageTransfer {
             hash.update(data: chunk)
             remaining -= off_t(chunk.count)
         }
-        let attributes = try attributeDigests(handle.fileDescriptor, excluding: ignored)
+        let attributes = try attributeDigests(handle.fileDescriptor, comparison: comparison)
         return FileDigest(contents: hash.finalize(), attributes: attributes)
     }
 
-    private static func attributeDigests(_ descriptor: Int32, excluding ignored: Data?) throws -> [Data: SHA256.Digest] {
+    private static func attributeDigests(_ descriptor: Int32,
+                                         comparison: AttributeComparison) throws -> [Data: SHA256.Digest] {
         let count = flistxattr(descriptor, nil, 0, 0)
-        guard count >= 0 else { throw posix(errno) }
+        // Some shares do not support extended attributes at all.
+        guard count >= 0 else {
+            let code = errno
+            if comparison == .copy, code == ENOTSUP || code == EOPNOTSUPP { return [:] }
+            throw posix(code)
+        }
         var names = [CChar](repeating: 0, count: count)
         if count > 0 {
             guard flistxattr(descriptor, &names, count, 0) == count else { throw TransferError.sourceChanged }
@@ -201,7 +229,7 @@ public enum ImageTransfer {
         var attributes: [Data: SHA256.Digest] = [:]
         for name in names.split(separator: 0) {
             let key = name.withUnsafeBytes { Data($0) }
-            if key == ignored { continue }
+            if comparison.ignores(key) { continue }
             attributes[key] = try (Array(name) + [0]).withUnsafeBufferPointer { buffer in
                 try attributeDigest(descriptor, name: buffer.baseAddress!)
             }
@@ -236,14 +264,13 @@ public enum ImageTransfer {
     private static func verifyTrashedFile(_ handle: FileHandle, at url: URL,
                                           sourceVersion: ExistingDestination, expected: FileDigest) throws {
         // Trash can finish updating per-app access grants after trashItem returns.
-        let accessGrants = Data("com.apple.macl".utf8)
-        let expectedDigest = FileDigest(contents: expected.contents,
-                                        attributes: expected.attributes.filter { $0.key != accessGrants })
+        let attributes = expected.attributes.filter { !AttributeComparison.trashed.ignores($0.key) }
+        let expectedDigest = FileDigest(contents: expected.contents, attributes: attributes)
         let descriptor = handle.fileDescriptor
         for _ in 0..<2 {
             let before = try fileVersion(descriptor)
             guard sourceVersion.matchesRenamedEntry(before) else { throw TransferError.sourceChanged }
-            let actual = try digest(handle, size: before.size, excluding: accessGrants)
+            let actual = try digest(handle, size: before.size, comparison: .trashed)
             // Retry once if the file changed during the read. Require a stable comparison.
             if try fileVersion(descriptor) != before { continue }
             guard actual == expectedDigest, before.matchesRenamedEntry(existingDestination(at: url)) else {

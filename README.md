@@ -62,6 +62,8 @@ Each Cover Flow strip shows up to three images before and three after the select
 
 Set folders in the Copy Destinations and Move Destinations panels. Right-click a destination to change or clear it. If the destination already contains a folder or image package with the same name, use **Keep Both** to save under a new name.
 
+YeeX skips a repeat copy when the filename, file contents, and extended attributes match. For copies, it ignores differences in macOS provenance, app access grants, and the last-used date. Differences in Finder tags or resource forks still prompt for confirmation. Moves require all extended attributes to match before YeeX can send a duplicate original to Trash.
+
 After a move, YeeX continues in the direction you last browsed with the arrow keys, scrolling, or a thumbnail click. At the end of that order, Loop wraps to the other end. With Loop off, YeeX steps back along the same axis. Before you browse, the default direction is down.
 
 YeeX checks that a transfer still refers to the file that was displayed. While moving it, YeeX temporarily holds the original in a **YeeX Move Recovery** folder beside its original location. If a move is interrupted, that folder can contain the original. If YeeX cannot clean up or restore a retained file, the recovery alert can reveal its location in Finder.
