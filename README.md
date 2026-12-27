@@ -2,6 +2,16 @@
 
 YeeX is a single-image viewer for Apple Silicon. It uses AppKit for input and ImageIO and Core Graphics to decode and render images. At runtime, it uses macOS frameworks and the system zlib library.
 
+## Concept and design
+
+Browse the same folder in two different orders. Use **V Sort** and **H Sort** in the toolbar to assign any two of the three orders (date modified, filename, or random) to the vertical and horizontal directions.
+
+For example, scroll up or down to browse by date modified and left or right to browse by filename. The arrow keys follow the same orders.
+
+<p align="center">
+  <img src="docs/yeex-concept.webp" width="600" alt="A single folder feeds a socket with three holes for date modified, filename, and random order. The viewer’s vertical and horizontal pins can plug into any two holes.">
+</p>
+
 ## Build and launch
 
 You need an Apple Silicon Mac running macOS 26 or later. Build with Xcode 26 or later, or the corresponding Command Line Tools.

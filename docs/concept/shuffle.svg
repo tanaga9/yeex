@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="480" height="400" viewBox="-240 -186 480 400">
+<g id="random-shuffle" transform="translate(0 5) rotate(-5)">
+  <defs>
+    <!-- One continuous ribbon bends into the neck of each rounded head. -->
+    <path id="sh-up" d="M-157 49 H-137 C-89 49 -75 37 -42 -8 C-13 -47 8 -91 66 -101 Q69 -101.5 69 -105 V-126 Q69 -137 79 -131 L158 -83 Q170 -76 158 -69 L79 -22 Q69 -16 69 -27 V-46 Q69 -49 66 -48 C39 -40 27 -11 0 25 C-37 76 -63 102 -136 102 H-157 Q-165 102 -165 94 V57 Q-165 49 -157 49 Z"/>
+    <use id="sh-down" xlink:href="#sh-up" transform="scale(1 -1)"/>
+    <clipPath id="sh-top-clip"><use xlink:href="#sh-up"/></clipPath>
+    <clipPath id="sh-under-clip"><use xlink:href="#sh-up" transform="scale(1 -1)"/></clipPath>
+    <linearGradient id="sh-ivory" x1="0%" y1="0%" x2="48%" y2="100%">
+      <stop stop-color="#f2eee9"/><stop offset=".45" stop-color="#eeeae5"/><stop offset=".79" stop-color="#e9e4df"/><stop offset="1" stop-color="#e7e2dc"/>
+    </linearGradient>
+    <linearGradient id="sh-side" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop stop-color="#c7c0b9"/><stop offset=".022" stop-color="#aba39b"/><stop offset=".17" stop-color="#b6aea6"/><stop offset=".34" stop-color="#9f948a"/><stop offset=".53" stop-color="#84796f"/><stop offset=".693" stop-color="#948a80"/><stop offset=".713" stop-color="#c8bfb6"/><stop offset=".736" stop-color="#a1978f"/><stop offset=".93" stop-color="#948a81"/><stop offset="1" stop-color="#b2aaa3"/>
+    </linearGradient>
+    <filter id="sh-finish" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation=".9"/></filter>
+    <filter id="sh-air" x="-40%" y="-50%" width="190%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="sh-contact" x="-40%" y="-50%" width="190%" height="220%"><feGaussianBlur stdDeviation="4.1"/></filter>
+    <filter id="sh-polish" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="2.1"/></filter>
+    <g id="sh-both"><use xlink:href="#sh-up"/><use xlink:href="#sh-down"/></g>
+  </defs>
+  <use xlink:href="#sh-both" fill="#43362d" transform="translate(8 32)" opacity=".217" filter="url(#sh-air)"/>
+  <use xlink:href="#sh-both" fill="#392a20" transform="translate(2 21)" opacity=".33" filter="url(#sh-contact)"/>
+  <g filter="url(#sh-finish)">
+  <g id="sh-down-solid">
+<g fill="url(#sh-side)"><use xlink:href="#sh-down" y="19" fill="#8c8074"/>
+<use xlink:href="#sh-down" y="18" fill="#9e9287"/>
+<use xlink:href="#sh-down" y="17"/>
+<use xlink:href="#sh-down" y="16"/>
+<use xlink:href="#sh-down" y="15"/>
+<use xlink:href="#sh-down" y="14"/>
+<use xlink:href="#sh-down" y="13"/>
+<use xlink:href="#sh-down" y="12"/>
+<use xlink:href="#sh-down" y="11"/>
+<use xlink:href="#sh-down" y="10"/>
+<use xlink:href="#sh-down" y="9"/>
+<use xlink:href="#sh-down" y="8"/>
+<use xlink:href="#sh-down" y="7"/>
+<use xlink:href="#sh-down" y="6"/>
+<use xlink:href="#sh-down" y="5"/>
+<use xlink:href="#sh-down" y="4"/>
+<use xlink:href="#sh-down" y="3"/>
+<use xlink:href="#sh-down" y="2"/>
+<use xlink:href="#sh-down" y="1"/></g>
+<use xlink:href="#sh-down" fill="url(#sh-ivory)" stroke="#c7bfb7" stroke-width="1.1"/>
+<g clip-path="url(#sh-under-clip)">
+<g filter="url(#sh-polish)" fill="none"><use xlink:href="#sh-down" stroke="#b2a79b" stroke-width="7" opacity=".68"/><use xlink:href="#sh-down" stroke="white" stroke-width="6.9" x="1.1" y="2.6" opacity=".97"/></g>
+<use xlink:href="#sh-up" transform="translate(-5 2)" filter="url(#sh-contact)" opacity=".42" fill="#493931"/><use xlink:href="#sh-up" transform="translate(8 25)" filter="url(#sh-contact)" opacity=".42" fill="#493931"/></g></g>
+  <g id="sh-up-solid">
+<g fill="url(#sh-side)"><use xlink:href="#sh-up" y="19" fill="#8c8074"/>
+<use xlink:href="#sh-up" y="18" fill="#9e9287"/>
+<use xlink:href="#sh-up" y="17"/>
+<use xlink:href="#sh-up" y="16"/>
+<use xlink:href="#sh-up" y="15"/>
+<use xlink:href="#sh-up" y="14"/>
+<use xlink:href="#sh-up" y="13"/>
+<use xlink:href="#sh-up" y="12"/>
+<use xlink:href="#sh-up" y="11"/>
+<use xlink:href="#sh-up" y="10"/>
+<use xlink:href="#sh-up" y="9"/>
+<use xlink:href="#sh-up" y="8"/>
+<use xlink:href="#sh-up" y="7"/>
+<use xlink:href="#sh-up" y="6"/>
+<use xlink:href="#sh-up" y="5"/>
+<use xlink:href="#sh-up" y="4"/>
+<use xlink:href="#sh-up" y="3"/>
+<use xlink:href="#sh-up" y="2"/>
+<use xlink:href="#sh-up" y="1"/></g>
+<use xlink:href="#sh-up" fill="url(#sh-ivory)" stroke="#c7bfb7" stroke-width="1.1"/>
+<g clip-path="url(#sh-top-clip)">
+<g filter="url(#sh-polish)" fill="none"><use xlink:href="#sh-up" stroke="#b2a79b" stroke-width="7" opacity=".68"/><use xlink:href="#sh-up" stroke="white" stroke-width="6.9" x="1.1" y="2.6" opacity=".97"/></g>
+</g></g>
+  </g>
+</g>
+</svg>
