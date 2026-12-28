@@ -507,12 +507,14 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         guard generation == folderWork.generation else { return }
         folderWork.scan = nil
         let scanAgain = folderWork.observation.finish(result) || folderWork.reloadPending
-        if result != nil {
+        if let result {
             // A watched move can remove its source before didMove chooses the next image.
             let moving = movingID
             for id in Array(catalog.ids) where !scanned.contains(id) {
-                if id == moving { deferredMoveScan = true }
-                else { catalog.remove(id) }
+                if id == moving { deferredMoveScan = true; continue }
+                // The name can still be present when the scan couldn't read its attributes.
+                if let current, id == current.id, result.candidateNames.contains(current.name) { continue }
+                catalog.remove(id)
             }
             if let current, catalog[current.id] == nil {
                 if let intended, catalog[intended] != nil { clearImage() }
@@ -645,6 +647,11 @@ final class Viewer: NSWindowController, NSWindowDelegate {
                     deferredMoveScan = true
                     break
                 }
+                if next.id == currentID, latest != nil {
+                    notify("Reload failed", detail: "Showing the previous version of \(next.name). Retry with ⌘R.",
+                           isError: true)
+                    break
+                }
                 let neighbor = navigation?.skipUnreadable == true
                     ? order.flatMap { catalog.neighbor(next.id, order: $0, forward: forward, loop: loop) }
                     : nil
@@ -750,6 +757,10 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         let rescan = deferredMoveScan && movingID.flatMap { catalog[$0] } != nil
         activeTransfer = nil
         deferredMoveScan = false
+        if isClosed {
+            (NSApp.delegate as? Application)?.didClose(self)
+            return
+        }
         // Reconcile the held entry if the move was cancelled or failed.
         if rescan, folderWork.observation.changed() { beginScan() }
     }
@@ -819,7 +830,8 @@ final class Viewer: NSWindowController, NSWindowDelegate {
         horizontalCoverFlow.show([:])
         verticalCoverFlow.show([:])
         canvas.stopScrollDecay()
-        (NSApp.delegate as? Application)?.didClose(self)
+        // Keep this viewer in the app's quit check until its last transfer finishes.
+        if !transferInProgress { (NSApp.delegate as? Application)?.didClose(self) }
     }
 }
 

@@ -198,6 +198,29 @@ struct ViewerTests {
         }
     }
 
+    @Test(requiresDesktop) func quitIsBlockedDuringTransfersEvenAfterWindowClose() {
+        let app = NSApplication.shared
+        let previous = app.delegate
+        let delegate = Application()
+        app.delegate = delegate
+        defer { app.delegate = previous }
+        let copy = delegate.newViewer()
+        let move = delegate.newViewer()
+        copy.activeTransfer = (.copy, "a.png")
+        move.activeTransfer = (.move, "b.png")
+        copy.close()
+        move.close()
+        copy.finishTransfer()
+
+        // Dismiss the warning without asking AppKit to actually quit the test process.
+        RunLoop.main.perform(inModes: [.modalPanel]) {
+            MainActor.assumeIsolated { NSApp.abortModal() }
+        }
+        #expect(delegate.applicationShouldTerminate(app) == .terminateCancel)
+        move.finishTransfer()
+        #expect(delegate.applicationShouldTerminate(app) == .terminateNow)
+    }
+
     @Test(requiresDesktop) func moveFailureRemainsVisibleThroughRescan() async throws {
         _ = NSApplication.shared
         let files = FileManager.default
@@ -241,6 +264,43 @@ struct ViewerTests {
             if let button = thumbnailButton(in: child, named: name) { return button }
         }
         return nil
+    }
+
+    @Test(requiresDesktop) func failedReloadKeepsTheDisplayedImageUntilRecoveryOrDeletion() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("a.png")
+        let other = folder.appendingPathComponent("b.png")
+        try writePNG(redImage(), to: source)
+        try writePNG(redImage(), to: other)
+
+        let viewer = Viewer()
+        defer { viewer.close() }
+        let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
+        let content = try #require(viewer.window?.contentView)
+        let notices = try #require(content.subviews.compactMap { $0 as? WindowNotifications }.first)
+        viewer.open(source)
+        try await waitUntil { viewer.displayedRecord?.name == "a.png" }
+        let original = try #require(canvas.image)
+        let displayed = try #require(viewer.displayedRecord)
+
+        try Data().write(to: source)
+        viewer.reload()
+        try await waitUntil { !notices.arrangedSubviews.isEmpty }
+        #expect(canvas.image === original)
+        #expect(viewer.displayedRecord == displayed)
+
+        try writePNG(redImage(in: CGRect(x: 0, y: 0, width: 4, height: 4)), to: source)
+        viewer.reload()
+        try await waitUntil { canvas.image.map { $0 !== original } == true }
+        #expect(viewer.displayedRecord?.name == "a.png")
+
+        try files.removeItem(at: source)
+        viewer.reload()
+        try await waitUntil { viewer.displayedRecord?.name == "b.png" }
     }
 
     @Test(requiresDesktop) func manualReloadKeepsZoomAndPanForTheDisplayedImage() async throws {

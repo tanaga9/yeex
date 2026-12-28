@@ -31,6 +31,15 @@ final class Application: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard viewers.contains(where: { $0.transferInProgress }) else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "File transfer in progress"
+        alert.informativeText = "Wait for all transfers to finish, then try quitting YeeX again."
+        alert.runModal()
+        return .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         for viewer in viewers { viewer.saveFrame() }
     }
