@@ -10,6 +10,33 @@ private let requiresDesktop = ConditionTrait.enabled(if: CGSessionCopyCurrentDic
 @MainActor
 @Suite(.serialized)
 struct ViewerTests {
+    @Test(requiresDesktop) func newViewerStartsWithOnlyVerticalCoverFlow() throws {
+        _ = NSApplication.shared
+        let viewer = Viewer()
+        defer { viewer.close() }
+        viewer.showWindow(nil)
+        let content = try #require(viewer.window?.contentView)
+        let canvas = try #require(viewer.window?.initialFirstResponder as? Canvas)
+        let horizontal = NSMenuItem(title: "", action: #selector(Viewer.toggleHorizontalCoverFlow), keyEquivalent: "")
+        let vertical = NSMenuItem(title: "", action: #selector(Viewer.toggleVerticalCoverFlow), keyEquivalent: "")
+        content.layoutSubtreeIfNeeded()
+        #expect(viewer.validateMenuItem(horizontal))
+        #expect(horizontal.state == .off)
+        #expect(viewer.validateMenuItem(vertical))
+        #expect(vertical.state == .on)
+        let initialHeight = canvas.bounds.height
+
+        viewer.toggleHorizontalCoverFlow()
+        content.layoutSubtreeIfNeeded()
+        #expect(viewer.validateMenuItem(horizontal))
+        #expect(horizontal.state == .on)
+        #expect(canvas.bounds.height < initialHeight)
+
+        viewer.toggleHorizontalCoverFlow()
+        content.layoutSubtreeIfNeeded()
+        #expect(canvas.bounds.height == initialHeight)
+    }
+
     @Test(requiresDesktop) func copyButtonUsesTheDestinationChangedInAnotherWindow() async throws {
         _ = NSApplication.shared
         let files = FileManager.default
